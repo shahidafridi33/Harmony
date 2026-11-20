@@ -4,7 +4,7 @@ import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
 
 export const Navigation: React.FC = () => {
-  const { activeScreen, setActiveScreen, setIsVoiceModalOpen, contrastMode } = useSmartHome();
+  const { activeScreen, setActiveScreen, setIsVoiceModalOpen, contrastMode, fontSize } = useSmartHome();
 
   const handleNav = (screen: 'settings' | 'dashboard') => {
     soundFx.playClick();
@@ -17,6 +17,12 @@ export const Navigation: React.FC = () => {
   };
 
   const isHighContrast = contrastMode === 'high-contrast';
+  const labelSizeClass =
+    fontSize === 'extra-large'
+      ? 'text-[15px] sm:text-[16px]'
+      : fontSize === 'large'
+      ? 'text-[13px] sm:text-[14px]'
+      : 'text-[11px] sm:text-[12px]';
 
   return (
     <nav
@@ -27,11 +33,11 @@ export const Navigation: React.FC = () => {
           : 'bg-white/95 backdrop-blur-md border-slate-200 text-slate-800 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]'
       }`}
     >
-      <div className="max-w-md mx-auto grid grid-cols-3 items-center min-h-[70px] sm:min-h-[76px] h-auto py-1 px-1.5 gap-1">
+      <div className="max-w-md mx-auto grid grid-cols-3 items-center min-h-[68px] sm:min-h-[74px] h-auto py-[5px] px-[6px] gap-[4px]">
         {/* Settings Button */}
         <button
           onClick={() => handleNav('settings')}
-          className={`flex flex-col items-center justify-center min-h-[52px] py-1 px-1 rounded-xl transition-all active:scale-95 text-center overflow-hidden break-words cursor-pointer ${
+          className={`flex flex-col items-center justify-center min-h-[52px] py-[4px] px-[4px] rounded-xl transition-all active:scale-95 text-center overflow-hidden cursor-pointer ${
             activeScreen === 'settings'
               ? isHighContrast
                 ? 'bg-white text-black font-black'
@@ -42,8 +48,8 @@ export const Navigation: React.FC = () => {
           }`}
           title="Go to Settings"
         >
-          <Settings className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" strokeWidth={2.4} />
-          <span className="text-[10px] sm:text-xs font-black mt-0.5 tracking-tight text-center leading-tight break-words max-w-full">
+          <Settings className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px] shrink-0" strokeWidth={2.4} />
+          <span className={`${labelSizeClass} font-black mt-[2px] tracking-tight text-center leading-tight whitespace-nowrap`}>
             Settings
           </span>
         </button>
@@ -51,7 +57,7 @@ export const Navigation: React.FC = () => {
         {/* Home Button (Center) */}
         <button
           onClick={() => handleNav('dashboard')}
-          className={`flex flex-col items-center justify-center min-h-[52px] py-1 px-1 rounded-xl transition-all active:scale-95 text-center overflow-hidden break-words cursor-pointer ${
+          className={`flex flex-col items-center justify-center min-h-[52px] py-[4px] px-[4px] rounded-xl transition-all active:scale-95 text-center overflow-hidden cursor-pointer ${
             activeScreen === 'dashboard'
               ? isHighContrast
                 ? 'bg-white text-black font-black'
@@ -62,16 +68,16 @@ export const Navigation: React.FC = () => {
           }`}
           title="Return to Home Dashboard"
         >
-          <Home className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" strokeWidth={2.6} />
-          <span className="text-[10px] sm:text-xs font-black mt-0.5 tracking-tight text-center leading-tight break-words max-w-full">
+          <Home className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px] shrink-0" strokeWidth={2.6} />
+          <span className={`${labelSizeClass} font-black mt-[2px] tracking-tight text-center leading-tight whitespace-nowrap`}>
             Home
           </span>
         </button>
 
-        {/* Voice Assistant / VA Button (Wireframe Page 2-9) */}
+        {/* Voice Assistant / VA Button */}
         <button
           onClick={handleOpenVoice}
-          className={`flex flex-col items-center justify-center min-h-[52px] py-1 px-1 rounded-xl transition-all active:scale-95 text-center overflow-hidden break-words cursor-pointer ${
+          className={`flex flex-col items-center justify-center min-h-[52px] py-[4px] px-[4px] rounded-xl transition-all active:scale-95 text-center overflow-hidden cursor-pointer ${
             isHighContrast
               ? 'hover:bg-zinc-900 text-yellow-300 font-black border border-yellow-300'
               : 'hover:bg-amber-100 text-amber-900 font-black'
@@ -79,10 +85,10 @@ export const Navigation: React.FC = () => {
           title="Voice Assistant - Speak to control home"
         >
           <div className="relative shrink-0">
-            <Mic className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.4} />
-            <span className="absolute -top-1 -right-1 w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+            <Mic className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px]" strokeWidth={2.4} />
+            <span className="absolute -top-1 -right-1 w-[8px] h-[8px] bg-green-500 rounded-full animate-pulse" />
           </div>
-          <span className="text-[10px] sm:text-xs font-black mt-0.5 tracking-tight text-center leading-tight break-words max-w-full line-clamp-2">
+          <span className={`${labelSizeClass} font-black mt-[2px] tracking-tight text-center leading-tight max-w-full`}>
             Voice Assistant
           </span>
         </button>

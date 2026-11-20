@@ -16,12 +16,27 @@ import {
 import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
 import { getAdaptiveWeather } from '../utils/weather';
-import { parseElderlyVoiceCommand } from '../utils/voiceParser';
+import { parseElderlyVoiceCommand, parseNavigationIntent } from '../utils/voiceParser';
+import { ActiveScreen } from '../types';
+
+const VALID_SCREENS: ReadonlySet<string> = new Set([
+  'dashboard',
+  'reminders',
+  'appliances',
+  'medications',
+  'emergency',
+  'settings',
+  'location',
+  'camera',
+  'caregiver_overview',
+]);
 
 export const VoiceAssistantModal: React.FC = () => {
   const {
     isVoiceModalOpen,
     setIsVoiceModalOpen,
+    setActiveScreen,
+    role,
     contrastMode,
     voiceSpeed,
     currentUser,
@@ -71,6 +86,7 @@ export const VoiceAssistantModal: React.FC = () => {
   const animationFrameRef = useRef<number | null>(null);
   const awaitingClarificationRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const navCloseTimerRef = useRef<number | null>(null);
 
   // Stop mic audio stream and volume analyser
   const cleanupAudioStream = useCallback(() => {
@@ -97,6 +113,10 @@ export const VoiceAssistantModal: React.FC = () => {
   const handleClose = useCallback(() => {
     soundFx.playClick();
     soundFx.stopSpeech();
+    if (navCloseTimerRef.current) {
+      window.clearTimeout(navCloseTimerRef.current);
+      navCloseTimerRef.current = null;
+    }
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
@@ -119,6 +139,34 @@ export const VoiceAssistantModal: React.FC = () => {
     setErrorMessage(null);
     setIsVoiceModalOpen(false);
   }, [setIsVoiceModalOpen, cleanupAudioStream]);
+
+  // Navigate to a target app screen immediately, and optionally close modal after a short beat without cutting off speech
+  const navigateToScreen = useCallback(
+    (rawScreen: string, autoCloseModal = false) => {
+      const normalized = rawScreen.toLowerCase().trim();
+      if (!VALID_SCREENS.has(normalized)) return;
+
+      const resolvedScreen: ActiveScreen =
+        normalized === 'dashboard' && role === 'caregiver'
+          ? 'caregiver_overview'
+          : (normalized as ActiveScreen);
+
+      setActiveScreen(resolvedScreen);
+
+      if (navCloseTimerRef.current) {
+        window.clearTimeout(navCloseTimerRef.current);
+        navCloseTimerRef.current = null;
+      }
+
+      if (autoCloseModal) {
+        navCloseTimerRef.current = window.setTimeout(() => {
+          navCloseTimerRef.current = null;
+          setIsVoiceModalOpen(false);
+        }, 900);
+      }
+    },
+    [role, setActiveScreen, setIsVoiceModalOpen]
+  );
 
   // Global ESC key listener to exit modal anytime
   useEffect(() => {
@@ -157,6 +205,10 @@ export const VoiceAssistantModal: React.FC = () => {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
       }
+      if (navCloseTimerRef.current) {
+        window.clearTimeout(navCloseTimerRef.current);
+        navCloseTimerRef.current = null;
+      }
     }
   }, [isVoiceModalOpen, cleanupAudioStream]);
 
@@ -173,8 +225,26 @@ export const VoiceAssistantModal: React.FC = () => {
       setLastQuery(cleaned);
       setErrorMessage(null);
 
+      // Cancel any pending auto-close timer when a new command arrives
+      if (navCloseTimerRef.current) {
+        window.clearTimeout(navCloseTimerRef.current);
+        navCloseTimerRef.current = null;
+      }
+
       // Conversational exit commands
       const lower = cleaned.toLowerCase();
+      if (lower === 'back to home' || lower === 'go home' || lower === 'return home') {
+        navigateToScreen('dashboard', true);
+        const homeReply = 'Taking you to the home screen.';
+        setLastResponse(homeReply);
+        setConversationHistory((prev) => [
+          ...prev,
+          { role: 'user', text: cleaned },
+          { role: 'model', text: homeReply },
+        ]);
+        soundFx.speak(homeReply, voiceSpeed);
+        return;
+      }
       if (
         lower === 'close' ||
         lower === 'exit' ||
@@ -183,13 +253,27 @@ export const VoiceAssistantModal: React.FC = () => {
         lower === 'done' ||
         lower === 'bye' ||
         lower === 'close voice assistant' ||
-        lower === 'exit voice assistant' ||
-        lower === 'back to home'
+        lower === 'exit voice assistant'
       ) {
         soundFx.speak('Closing voice assistant.', voiceSpeed);
         setTimeout(() => {
           handleClose();
         }, 600);
+        return;
+      }
+
+      // 0.5 Instant client-side explicit page/screen navigation (including "open emergency page" without false SOS)
+      const explicitNav = parseNavigationIntent(cleaned, role);
+      if (explicitNav) {
+        navigateToScreen(explicitNav.screen, true);
+        awaitingClarificationRef.current = false;
+        setLastResponse(explicitNav.responseText);
+        setConversationHistory((prev) => [
+          ...prev,
+          { role: 'user', text: cleaned },
+          { role: 'model', text: explicitNav.responseText },
+        ]);
+        soundFx.speak(explicitNav.responseText, voiceSpeed);
         return;
       }
 
@@ -205,6 +289,7 @@ export const VoiceAssistantModal: React.FC = () => {
         lower === 'help me';
 
       if (isEmergencyTrigger) {
+        navigateToScreen('emergency', false);
         triggerEmergencyAlert('voice_emergency');
         const emergencyReply = `Emergency alert activated, ${currentUser?.name || 'Arthur'}. Help has been requested and your caregiver has been notified with your exact location.`;
         setLastResponse(emergencyReply);
@@ -266,6 +351,11 @@ export const VoiceAssistantModal: React.FC = () => {
             }
           } else if (p.advanceDay) {
             transitionToNextDay({ isSimulated: false });
+          }
+          if (p.openScreen) {
+            const isExplicitNav =
+              localResult.intent === 'navigation' || localResult.intent === 'camera';
+            navigateToScreen(p.openScreen, isExplicitNav);
           }
         }
         awaitingClarificationRef.current = false;
@@ -369,7 +459,7 @@ export const VoiceAssistantModal: React.FC = () => {
       };
 
       const actionIntentRegex =
-        /\b(?:light|lights|lamp|brightness|dim|brighten|bedroom|living|kitchen|hallway|bathroom|ac|a\/c|air\s*condition|thermostat|temperature|temp|fan|cool|heat|eco|remind|reminder|reminders|everyday|every\s*day|daily|schedule|alarm|med|meds|medication|medications|medicine|medicines|pill|pills|tablet|prescription|aspirin|lisinopril|calcium|metformin|dose|dosage|took|taken|swallowed|mark|unmark|mistake|finish|finished|complete|completed|done|next\s*day|tomorrow)\b/i;
+        /\b(?:open|navigate|go\s+to|switch\s+to|take\s+me\s+to|bring\s+me\s+to|pull\s+up|bring\s+up|show|view|page|screen|tab|camera|cameras|doorbell|front\s+door|location|map|gps|geofence|settings|preferences|profile|accessibility|pendant|appliances|dashboard|home\s+(?:page|screen)|caregiver|contacts|light|lights|lamp|brightness|dim|brighten|bedroom|living|kitchen|hallway|bathroom|ac|a\/c|air\s*condition|thermostat|temperature|temp|fan|cool|heat|eco|remind|reminder|reminders|everyday|every\s*day|daily|schedule|alarm|med|meds|medication|medications|medicine|medicines|pill|pills|tablet|prescription|aspirin|lisinopril|calcium|metformin|dose|dosage|took|taken|swallowed|mark|unmark|mistake|finish|finished|complete|completed|done|next\s*day|tomorrow)\b/i;
 
       const lastTurn = historyRef.current[historyRef.current.length - 1];
       const needsStructuredActions =
@@ -573,9 +663,14 @@ export const VoiceAssistantModal: React.FC = () => {
             return { name: cleanName, dosage: parsedDosage, timing: parsedTiming };
           };
 
-          // Execute any structured device actions returned by AI
+          // Execute any structured device & navigation actions returned by AI
+          let navigatedViaAction = false;
           for (const action of actions) {
-            if (action.type === 'add_medication') {
+            if (action.type === 'navigate' && typeof action.screen === 'string') {
+              navigatedViaAction = true;
+              const isPureNav = actions.every((a: any) => a.type === 'navigate' || a.type === 'none');
+              navigateToScreen(action.screen, isPureNav);
+            } else if (action.type === 'add_medication') {
               const parsed = parseMedicationFromPrompt(cleaned);
               const name = action.medicationName || parsed.name;
               const dosage = action.dosage || parsed.dosage;
@@ -786,6 +881,14 @@ export const VoiceAssistantModal: React.FC = () => {
             }
           }
 
+          // Safety guarantee 3: If AI said it opened a screen/page without emitting navigate, honor it
+          if (!navigatedViaAction) {
+            const fallbackNav = parseNavigationIntent(cleaned, role);
+            if (fallbackNav) {
+              navigateToScreen(fallbackNav.screen, actions.length === 0);
+            }
+          }
+
           // Maintain conversation thread for intelligent follow-ups and disambiguation
           setConversationHistory((prev) => [
             ...prev,
@@ -821,6 +924,8 @@ export const VoiceAssistantModal: React.FC = () => {
     [
       voiceSpeed,
       handleClose,
+      navigateToScreen,
+      role,
       currentUser,
       lights,
       ac,
@@ -870,6 +975,11 @@ export const VoiceAssistantModal: React.FC = () => {
     setErrorMessage(null);
     setLiveSpeech('');
     transcriptRef.current = '';
+
+    if (navCloseTimerRef.current) {
+      window.clearTimeout(navCloseTimerRef.current);
+      navCloseTimerRef.current = null;
+    }
 
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);

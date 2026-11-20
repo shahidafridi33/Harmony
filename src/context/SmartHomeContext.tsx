@@ -148,11 +148,12 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Initialize Database Service
   dbService.init();
 
-  // Check persisted session
-  const initialSession = dbService.getCurrentSession() || defaultSeniorProfile;
+  // Check persisted session — new users with no saved session open on the Login screen
+  const savedSession = dbService.getCurrentSession();
+  const initialSession = savedSession || defaultSeniorProfile;
   const initialSeniorId = normalizeSeniorId(initialSession.seniorId) || DEFAULT_SENIOR_ID;
 
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(Boolean(savedSession));
   const [currentUser, setCurrentUser] = useState<UserProfile>(initialSession);
   const [userVersion, setUserVersion] = useState<number>(0);
   const [activeScreen, setActiveScreen] = useState<ActiveScreen>(

@@ -1,4 +1,4 @@
-import { ACControl, LightItem, MedicationItem, ReminderItem } from '../types';
+import { ACControl, ActiveScreen, LightItem, MedicationItem, ReminderItem, UserRole } from '../types';
 import { getAdaptiveWeather } from './weather';
 
 export interface VoiceActionResult {
@@ -10,6 +10,7 @@ export interface VoiceActionResult {
     | 'emergency'
     | 'fall'
     | 'camera'
+    | 'navigation'
     | 'greeting'
     | 'status_query'
     | 'unknown';
@@ -97,6 +98,177 @@ export function isQuestionOrInquiry(text: string): boolean {
   );
 }
 
+export interface NavigationIntentMatch {
+  screen: ActiveScreen;
+  label: string;
+  responseText: string;
+}
+
+/**
+ * Detects explicit requests to open or navigate to any screen/page in HARMONY.
+ * Avoids false positives for device control, adding reminders/meds, or status questions.
+ */
+export function parseNavigationIntent(
+  rawTranscript: string,
+  role?: UserRole
+): NavigationIntentMatch | null {
+  const cleaned = rawTranscript
+    .trim()
+    .toLowerCase()
+    .replace(/[?.!,]+$/g, '')
+    .trim();
+
+  if (!cleaned) return null;
+
+  // Never treat device control, creation, pill-taking, or urgent distress commands as pure page navigation
+  const isActionCommand =
+    /\b(?:turn\s+(?:on|off)|switch\s+(?:on|off)|dim|brighten|brightness|set\s+(?:the\s+)?(?:ac|air\s*condition|thermostat|temperature|temp|fan|a\s+reminder|reminder)|remind\s+me|add\s+(?:a\s+)?(?:new\s+)?(?:reminder|medication|medicine|pill|prescription|contact)|delete|remove|mark|unmark|took|taken|swallowed|mistake|undo|call\s+911|call\s+for\s+help|i\s+fell|fallen|send\s+ambulance|help\s+me|need\s+(?:emergency|help)|have\s+an?\s+emergency|medical\s+emergency)\b/i.test(
+      cleaned
+    );
+  if (isActionCommand) return null;
+
+  // Never treat general status questions ("did I take my pills?", "are the lights on?", "what are my reminders?") as pure navigation
+  const isStatusQuestion =
+    /\b(?:did\s+i|have\s+i|do\s+i|should\s+i|is\s+the|are\s+the|which\s+lights|what\s+are\s+my|what\s+is\s+the|what'?s\s+the|how\s+is|how\s+are|when\s+is|when\s+are)\b/i.test(
+      cleaned
+    );
+  if (isStatusQuestion) return null;
+
+  const hasNavVerb =
+    /\b(?:open|go\s+to|go\s+back\s+to|navigate\s+to|switch\s+to|take\s+me\s+to|bring\s+me\s+to|move\s+to|launch|pull\s+up|bring\s+up|visit|enter|show(?:\s+me)?|view|see|display)\b/i.test(
+      cleaned
+    ) ||
+    /\b(?:page|screen|tab|section|menu|portal|view|panel)\b/i.test(cleaned) ||
+    (/\bcheck\b/i.test(cleaned) &&
+      /\b(?:camera|cameras|doorbell|front\s+door|front\s+porch|live\s+feed|video\s+feed|location|map|gps)\b/i.test(
+        cleaned
+      ));
+
+  const isBareScreenName =
+    /^(?:the\s+)?(?:my\s+)?(?:home|dashboard|caregiver(?:\s+dashboard|\s+portal|\s+overview)?|camera|cameras|security\s+cameras?|doorbell|front\s+door|reminders?|medications?|medicines?|meds|pills?|appliances?|lights?|thermostat|location|map|gps|geofence|emergency\s+(?:page|screen|contacts?)|sos\s+(?:page|screen)|contacts?|settings?|preferences?|profile)$/i.test(
+      cleaned
+    );
+
+  if (!hasNavVerb && !isBareScreenName) return null;
+
+  // Caregiver overview / portal
+  if (
+    /\b(?:caregiver\s+(?:dashboard|overview|portal|page|screen|home)|overview\s+page)\b/i.test(cleaned)
+  ) {
+    return {
+      screen: 'caregiver_overview',
+      label: 'Caregiver Dashboard',
+      responseText: 'Opening the caregiver dashboard.',
+    };
+  }
+
+  // Camera
+  if (
+    /\b(?:camera|cameras|cam|cams|security\s+cam(?:era)?s?|doorbell|front\s+door|front\s+porch|live\s+feed|video\s+feed|cctv)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      screen: 'camera',
+      label: 'Security Cameras',
+      responseText: 'Opening your security cameras.',
+    };
+  }
+
+  // Location / Map / Geofence
+  if (
+    /\b(?:location|locations|map|gps|geofence|safe\s+zone|tracking|tracker|my\s+address|home\s+location)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      screen: 'location',
+      label: 'Location & Safe Zone',
+      responseText: 'Opening the location and safe zone map.',
+    };
+  }
+
+  // Medications / Pills
+  if (
+    /\b(?:medication|medications|medicine|medicines|meds|pill|pills|prescription|prescriptions|pill\s+schedule)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      screen: 'medications',
+      label: 'Medications',
+      responseText: 'Opening your medications page.',
+    };
+  }
+
+  // Reminders / Schedule
+  if (
+    /\b(?:reminder|reminders|schedule|tasks?|to-?do|daily\s+routine|routine)\b/i.test(cleaned)
+  ) {
+    return {
+      screen: 'reminders',
+      label: 'Reminders',
+      responseText: 'Opening your reminders page.',
+    };
+  }
+
+  // Appliances / Lights / AC / Thermostat
+  if (
+    /\b(?:appliance|appliances|lights?|lighting|lamps?|thermostat|climate|air\s*condition(?:er|ing)?|ac\s+(?:page|screen|controls?)|smart\s+home\s+(?:page|controls?)|devices?)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      screen: 'appliances',
+      label: 'Appliances',
+      responseText: 'Opening your appliances and lighting controls.',
+    };
+  }
+
+  // Emergency / SOS page / Contacts (explicit page navigation, not an active SOS distress call)
+  if (
+    /\b(?:emergency|sos|emergency\s+contacts?|contacts?)\b/i.test(cleaned) &&
+    (/\b(?:open|go\s+to|navigate\s+to|switch\s+to|take\s+me\s+to|show(?:\s+me)?|view|see|pull\s+up|page|screen|tab|section|contacts?)\b/i.test(
+      cleaned
+    ))
+  ) {
+    return {
+      screen: 'emergency',
+      label: 'Emergency & Contacts',
+      responseText: 'Opening the emergency and contacts page.',
+    };
+  }
+
+  // Settings / Profile / Accessibility / Pendant settings
+  if (
+    /\b(?:settings?|preferences?|profile|accessibility|account|pendant|fall\s+sensor|font\s+size|text\s+size|contrast|voice\s+speed)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      screen: 'settings',
+      label: 'Settings',
+      responseText: 'Opening your settings page.',
+    };
+  }
+
+  // Home / Dashboard
+  if (
+    /\b(?:home|dashboard|main\s+screen|main\s+page|main\s+menu|start\s+screen|home\s+screen|home\s+page)\b/i.test(
+      cleaned
+    )
+  ) {
+    const homeScreen: ActiveScreen = role === 'caregiver' ? 'caregiver_overview' : 'dashboard';
+    return {
+      screen: homeScreen,
+      label: 'Home',
+      responseText: 'Taking you to the home screen.',
+    };
+  }
+
+  return null;
+}
+
 export function parseElderlyVoiceCommand(
   rawTranscript: string,
   context: {
@@ -109,6 +281,16 @@ export function parseElderlyVoiceCommand(
 ): VoiceActionResult {
   const query = rawTranscript.trim().toLowerCase();
   const seniorName = context.currentUser?.name?.split(' ')[0] || 'there';
+
+  // 0. EXPLICIT PAGE / SCREEN NAVIGATION (e.g., "open camera page", "go to settings", "open emergency page")
+  const navMatch = parseNavigationIntent(rawTranscript);
+  if (navMatch) {
+    return {
+      intent: navMatch.screen === 'camera' ? 'camera' : 'navigation',
+      responseText: navMatch.responseText,
+      actionPayload: { openScreen: navMatch.screen },
+    };
+  }
 
   // 1. EMERGENCY & FALL COMMANDS (Highest Priority for safety)
   if (

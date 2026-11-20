@@ -64,7 +64,11 @@ const assistantResponseSchema = {
         properties: {
           type: {
             type: Type.STRING,
-            description: "One of: add_medication, add_reminder, complete_reminder, mark_medication, unmark_medication, turn_light_on, turn_light_off, set_light_brightness, set_ac_temp, set_ac_fan, set_ac_power, set_ac_mode, none",
+            description: "One of: navigate, add_medication, add_reminder, complete_reminder, mark_medication, unmark_medication, turn_light_on, turn_light_off, set_light_brightness, set_ac_temp, set_ac_fan, set_ac_power, set_ac_mode, none",
+          },
+          screen: {
+            type: Type.STRING,
+            description: "Target page for navigate action: dashboard|reminders|appliances|medications|emergency|settings|location|camera|caregiver_overview",
           },
           reminderTitle: { type: Type.STRING },
           reminderTime: { type: Type.STRING, description: "12h format e.g. '06:00 PM'" },
@@ -90,7 +94,7 @@ const assistantResponseSchema = {
 };
 
 const ACTION_INTENT_REGEX =
-  /\b(?:light|lights|lamp|brightness|dim|brighten|bedroom|living|kitchen|hallway|bathroom|ac|a\/c|air\s*condition|thermostat|temperature|temp|fan|cool|heat|eco|remind|reminder|reminders|everyday|every\s*day|daily|schedule|alarm|med|meds|medication|medications|medicine|medicines|pill|pills|tablet|prescription|aspirin|lisinopril|calcium|metformin|dose|dosage|took|taken|swallowed|mark|unmark|mistake|finish|finished|complete|completed|done|next\s*day|tomorrow)\b/i;
+  /\b(?:open|navigate|go\s+to|switch\s+to|take\s+me\s+to|bring\s+me\s+to|pull\s+up|bring\s+up|show|view|page|screen|tab|camera|cameras|doorbell|front\s+door|location|map|gps|geofence|settings|preferences|profile|accessibility|pendant|appliances|dashboard|home\s+(?:page|screen)|caregiver|contacts|light|lights|lamp|brightness|dim|brighten|bedroom|living|kitchen|hallway|bathroom|ac|a\/c|air\s*condition|thermostat|temperature|temp|fan|cool|heat|eco|remind|reminder|reminders|everyday|every\s*day|daily|schedule|alarm|med|meds|medication|medications|medicine|medicines|pill|pills|tablet|prescription|aspirin|lisinopril|calcium|metformin|dose|dosage|took|taken|swallowed|mark|unmark|mistake|finish|finished|complete|completed|done|next\s*day|tomorrow)\b/i;
 
 // Ultra-fast SSE Streaming Endpoint for General Q&A (no JSON schema overhead)
 app.post('/api/assistant/stream', async (req, res) => {
@@ -234,6 +238,7 @@ app.post('/api/assistant/chat', async (req, res) => {
 Context: Time ${currentTimeStr} | Date ${currentDateStr} | Weather ${weatherStr} | AC ${acStatusSummary} | Lights ${lightsStr} | Reminders: ${remindersStr} | Meds: ${medsDetailList}.
 Rules:
 - Reply in 1-2 short, warm plain-English sentences for Text-to-Speech. Never use markdown (*, #, -, emojis).
+- Navigation: Whenever the user asks to open, view, show, or go to ANY app page/screen, you MUST emit {type:"navigate", screen} where screen is one of: "dashboard" (home), "camera" (cameras/doorbell/video), "reminders", "medications" (pills/medicine), "appliances" (lights/AC/thermostat), "location" (map/GPS/geofence), "emergency" (emergency/SOS/contacts), "settings" (preferences/profile/text size/pendant), or "caregiver_overview". Never claim you opened a page without emitting the navigate action.
 - Reminders: To create a reminder, emit {type:"add_reminder", reminderTitle, reminderTime:"hh:mm AM/PM", scheduleType}. Use scheduleType:"daily" whenever user says everyday/every day/daily/repeat/recurring/every morning/evening/night; otherwise "today". To complete: {type:"complete_reminder", reminderTitle}.
 - Medications: Adding a pill/medicine ALWAYS uses {type:"add_medication", medicationName, dosage, timing, frequency:"Daily", instructions:"Take with water"} and NEVER add_reminder. Taking a pill emits {type:"mark_medication", medicationId, medicationName} using exact ID from Meds. Mistakenly marked pill: if multiple taken and unnamed, ask which one (clarificationNeeded:true); else emit {type:"unmark_medication", medicationId, medicationName}.
 - Smart Home: Lights -> turn_light_on / turn_light_off / set_light_brightness (with roomKey: bedroom|living|kitchen|hallway|bathroom|all and brightness 10-100). AC -> set_ac_power (power:bool), set_ac_temp (targetTemp:number), set_ac_fan (fan:on|auto|off), set_ac_mode (mode:cool|heat|eco).
@@ -496,6 +501,60 @@ Rules:
           medicationId: matched.id,
           medicationName: matched.name,
         });
+      }
+    }
+
+    // Safety fallback: Screen navigation intent (guarantees page actually opens if user or AI indicated navigation)
+    const validScreens = new Set([
+      'dashboard',
+      'reminders',
+      'appliances',
+      'medications',
+      'emergency',
+      'settings',
+      'location',
+      'camera',
+      'caregiver_overview',
+    ]);
+    actions = actions.map((act: any) => {
+      if (act.type === 'navigate' && typeof act.screen === 'string') {
+        const s = act.screen.toLowerCase().trim();
+        if (s === 'home' || s === 'main') act.screen = 'dashboard';
+        else if (s === 'cameras' || s === 'cam' || s === 'doorbell') act.screen = 'camera';
+        else if (s === 'meds' || s === 'pills' || s === 'medicine' || s === 'medication') act.screen = 'medications';
+        else if (s === 'reminder') act.screen = 'reminders';
+        else if (s === 'lights' || s === 'ac' || s === 'thermostat' || s === 'appliance') act.screen = 'appliances';
+        else if (s === 'map' || s === 'gps') act.screen = 'location';
+        else if (s === 'sos' || s === 'contacts') act.screen = 'emergency';
+        else if (s === 'setting' || s === 'preferences' || s === 'profile') act.screen = 'settings';
+        else if (s === 'caregiver') act.screen = 'caregiver_overview';
+        else act.screen = s;
+      }
+      return act;
+    });
+
+    const hasValidNavigate = actions.some((a: any) => a.type === 'navigate' && validScreens.has(a.screen));
+    const hasMutatingAction = actions.some((a: any) => a.type && a.type !== 'none' && a.type !== 'navigate');
+    if (!hasValidNavigate && !hasMutatingAction) {
+      const wantsNav =
+        /\b(?:open|go\s+to|navigate\s+to|switch\s+to|take\s+me\s+to|bring\s+me\s+to|pull\s+up|bring\s+up|show\s+(?:me\s+)?(?:the\s+)?|view)\b/i.test(lowerP) ||
+        /\b(?:opening|opened|taking\s+you\s+to|switching\s+to|navigating\s+to)\b/i.test(cleanSpeech.toLowerCase());
+      if (wantsNav) {
+        const combined = `${lowerP} ${cleanSpeech.toLowerCase()}`;
+        let inferredScreen: string | null = null;
+        if (/\b(?:caregiver\s+(?:dashboard|overview|portal))\b/i.test(combined)) inferredScreen = 'caregiver_overview';
+        else if (/\b(?:camera|cameras|doorbell|front\s+door|front\s+porch|video\s+feed|live\s+feed)\b/i.test(combined)) inferredScreen = 'camera';
+        else if (/\b(?:location|map|gps|geofence|safe\s+zone)\b/i.test(combined)) inferredScreen = 'location';
+        else if (/\b(?:medication|medications|medicine|medicines|meds|pills?)\b/i.test(combined)) inferredScreen = 'medications';
+        else if (/\b(?:reminder|reminders|schedule)\b/i.test(combined)) inferredScreen = 'reminders';
+        else if (/\b(?:appliance|appliances|lights?|lighting|thermostat|climate)\b/i.test(combined)) inferredScreen = 'appliances';
+        else if (/\b(?:emergency|sos|contacts?)\b/i.test(combined)) inferredScreen = 'emergency';
+        else if (/\b(?:settings?|preferences?|profile|accessibility|pendant|font\s+size|text\s+size)\b/i.test(combined)) inferredScreen = 'settings';
+        else if (/\b(?:home\s+(?:page|screen)|dashboard|main\s+screen)\b/i.test(combined)) inferredScreen = 'dashboard';
+
+        if (inferredScreen) {
+          actions.push({ type: 'navigate', screen: inferredScreen });
+        }
       }
     }
 
