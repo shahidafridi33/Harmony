@@ -196,9 +196,22 @@ class AudioSynthesizer {
     return this.lockedVoice;
   }
 
-  // Text-To-Speech with elderly-friendly rate, locked voice, and garbage-collection protection
+  // Text-To-Speech with elderly-friendly rate, native Android TTS support, and GC protection
   speak(text: string, rate: number = 0.9) {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined' || !text.trim()) return;
+
+    // Prefer native Android TextToSpeech when running inside the HARMONY Android APK
+    const nativeVoice = (window as any).HarmonyNativeVoice;
+    if (nativeVoice && typeof nativeVoice.speak === 'function') {
+      try {
+        nativeVoice.speak(text, rate);
+        return;
+      } catch {
+        // Fall through to browser speechSynthesis
+      }
+    }
+
+    if (!('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
 
@@ -231,7 +244,16 @@ class AudioSynthesizer {
   }
 
   stopSpeech() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (typeof window === 'undefined') return;
+    const nativeVoice = (window as any).HarmonyNativeVoice;
+    if (nativeVoice && typeof nativeVoice.stopSpeaking === 'function') {
+      try {
+        nativeVoice.stopSpeaking();
+      } catch {
+        // ignore
+      }
+    }
+    if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       this.activeUtterance = null;
     }

@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 // Allow Capacitor Android/iOS WebView origins to access /api/* when running as an installed APK
 app.use('/api', (req, res, next) => {
@@ -162,6 +162,48 @@ app.post('/api/assistant/stream', async (req, res) => {
     }
     res.write(`data: ${JSON.stringify({ error: error?.message || 'Stream interrupted' })}\n\n`);
     res.end();
+  }
+});
+
+// Universal Audio Transcription Endpoint (MediaRecorder fallback for browsers/WebViews without Web Speech API)
+app.post('/api/assistant/transcribe', async (req, res) => {
+  try {
+    const { audioBase64, mimeType } = req.body;
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'Audio data is required' });
+    }
+
+    const cleanMime =
+      typeof mimeType === 'string' && mimeType.startsWith('audio/')
+        ? mimeType.split(';')[0].trim()
+        : 'audio/webm';
+
+    const audioPart = {
+      inlineData: {
+        mimeType: cleanMime,
+        data: audioBase64,
+      },
+    };
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          audioPart,
+          {
+            text: 'Transcribe this spoken smart-home voice command accurately into plain text. Return only the spoken words with no commentary or markdown.',
+          },
+        ],
+      },
+    });
+
+    const transcript = (response.text || '').replace(/[*#_~`]/g, '').trim();
+    return res.json({ transcript });
+  } catch (error: any) {
+    console.error('Error transcribing voice audio:', error);
+    return res.status(502).json({
+      error: error?.message || 'Failed to transcribe audio',
+    });
   }
 });
 

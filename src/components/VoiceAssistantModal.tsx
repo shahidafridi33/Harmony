@@ -87,12 +87,23 @@ export const VoiceAssistantModal: React.FC = () => {
   const awaitingClarificationRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const navCloseTimerRef = useRef<number | null>(null);
+  const activeEngineRef = useRef<'none' | 'native_android' | 'web_speech' | 'media_recorder'>('none');
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recorderCanceledRef = useRef<boolean>(false);
+  const recorderMaxTimerRef = useRef<number | null>(null);
+  const submitCommandRef = useRef<(text: string) => void>(() => {});
+  const startMediaRecorderRef = useRef<() => Promise<void>>(async () => {});
 
   // Stop mic audio stream and volume analyser
   const cleanupAudioStream = useCallback(() => {
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
+    }
+    if (recorderMaxTimerRef.current) {
+      window.clearTimeout(recorderMaxTimerRef.current);
+      recorderMaxTimerRef.current = null;
     }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
@@ -106,10 +117,11 @@ export const VoiceAssistantModal: React.FC = () => {
       }
       audioContextRef.current = null;
     }
+    analyserRef.current = null;
     setMicVolume(0);
   }, []);
 
-  // Safe close handler that stops audio & recognition
+  // Safe close handler that stops audio & recognition across all engines
   const handleClose = useCallback(() => {
     soundFx.playClick();
     soundFx.stopSpeech();
@@ -121,9 +133,26 @@ export const VoiceAssistantModal: React.FC = () => {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (activeEngineRef.current === 'native_android') {
+      try {
+        (window as any).HarmonyNativeVoice?.cancelListening?.();
+      } catch {
+        // ignore
+      }
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      recorderCanceledRef.current = true;
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      mediaRecorderRef.current = null;
+    }
     if (recognitionRef.current) {
       try {
-        recognitionRef.current.stop();
+        recognitionRef.current.abort?.();
+        recognitionRef.current.stop?.();
       } catch {
         // ignore
       }
@@ -132,6 +161,7 @@ export const VoiceAssistantModal: React.FC = () => {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    activeEngineRef.current = 'none';
     cleanupAudioStream();
     setIsListening(false);
     setIsProcessing(false);
@@ -185,16 +215,108 @@ export const VoiceAssistantModal: React.FC = () => {
     };
   }, [isVoiceModalOpen, handleClose]);
 
-  // Check SpeechRecognition capability on mount
+  // Check voice input capabilities on mount (Native Android Bridge, Web Speech API, or MediaRecorder)
   useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const hasNativeAndroid = Boolean(
+      (window as any).HarmonyNativeVoice &&
+        typeof (window as any).HarmonyNativeVoice.startListening === 'function'
+    );
+    const hasWebSpeech = Boolean(
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    );
+    const hasMediaRecorder = Boolean(
+      typeof MediaRecorder !== 'undefined' &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === 'function'
+    );
 
-    if (SpeechRecognition) {
-      setHasSpeechRecognition(true);
-    } else {
-      setHasSpeechRecognition(false);
-    }
+    setHasSpeechRecognition(hasNativeAndroid || hasWebSpeech || hasMediaRecorder);
+  }, []);
+
+  // Register global listener for Native Android SpeechRecognizer events
+  useEffect(() => {
+    (window as any).__onHarmonyNativeVoice = (type: string, payload: string) => {
+      if (type === 'start') {
+        activeEngineRef.current = 'native_android';
+        setIsListening(true);
+        setErrorMessage(null);
+      } else if (type === 'volume') {
+        const vol = parseInt(payload, 10);
+        if (!Number.isNaN(vol)) {
+          setMicVolume(Math.max(0, Math.min(100, vol)));
+        }
+      } else if (type === 'partial') {
+        if (payload) {
+          transcriptRef.current = payload;
+          setLiveSpeech(payload);
+        }
+      } else if (type === 'result') {
+        const spoken = (payload || '').trim();
+        transcriptRef.current = '';
+        setLiveSpeech('');
+        setIsListening(false);
+        setMicVolume(0);
+        activeEngineRef.current = 'none';
+        if (spoken) {
+          submitCommandRef.current(spoken);
+        }
+      } else if (type === 'error') {
+        const pendingPartial = transcriptRef.current.trim();
+        if (payload === 'not-allowed') {
+          setErrorMessage(
+            'Microphone permission was denied. Please enable Microphone permission for HARMONY in your phone Settings → Apps → HARMONY → Permissions, then tap the mic again.'
+          );
+        } else if (payload === 'no-speech') {
+          if (pendingPartial) {
+            transcriptRef.current = '';
+            setLiveSpeech('');
+            submitCommandRef.current(pendingPartial);
+          } else {
+            setErrorMessage('No speech heard. Please tap the microphone and speak clearly.');
+          }
+        } else if (payload === 'unavailable') {
+          // Automatically fall back to MediaRecorder + AI transcription if Android has no speech service
+          activeEngineRef.current = 'none';
+          setIsListening(false);
+          setMicVolume(0);
+          startMediaRecorderRef.current();
+          return;
+        } else if (payload === 'network') {
+          if (pendingPartial) {
+            transcriptRef.current = '';
+            setLiveSpeech('');
+            submitCommandRef.current(pendingPartial);
+          } else {
+            setErrorMessage(
+              'Speech recognition needs an active connection or offline voice pack. You can also type or tap a quick command below.'
+            );
+          }
+        } else if (payload && payload !== 'aborted') {
+          setErrorMessage('Could not capture voice right now. Please tap the microphone to try again.');
+        }
+        setIsListening(false);
+        setMicVolume(0);
+        activeEngineRef.current = 'none';
+      } else if (type === 'end') {
+        if (activeEngineRef.current === 'native_android') {
+          const pendingPartial = transcriptRef.current.trim();
+          transcriptRef.current = '';
+          setLiveSpeech('');
+          activeEngineRef.current = 'none';
+          setIsListening(false);
+          setMicVolume(0);
+          if (pendingPartial) {
+            submitCommandRef.current(pendingPartial);
+          }
+        }
+      }
+    };
+
+    return () => {
+      if ((window as any).__onHarmonyNativeVoice) {
+        delete (window as any).__onHarmonyNativeVoice;
+      }
+    };
   }, []);
 
   // Cleanup on unmount or when modal closes
@@ -946,13 +1068,215 @@ export const VoiceAssistantModal: React.FC = () => {
     ]
   );
 
-  // Stop listening and finalize captured speech
+  // Keep ref pointed at the latest submitCommand for native Android callbacks
+  useEffect(() => {
+    submitCommandRef.current = submitCommand;
+  }, [submitCommand]);
+
+  // Tier 3 Fallback: Record microphone audio via MediaRecorder & transcribe via /api/assistant/transcribe
+  const startMediaRecorderFallback = useCallback(async () => {
+    if (
+      typeof MediaRecorder === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setErrorMessage(
+        'Microphone recording is not available on this device. Please tap any quick command below or type your request.'
+      );
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      // Live volume meter from the active recorder stream
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const audioCtx = new AudioCtx();
+        audioContextRef.current = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+        source.connect(analyser);
+        analyserRef.current = analyser;
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const updateVolume = () => {
+          if (!analyserRef.current) return;
+          analyserRef.current.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+          const avg = sum / dataArray.length;
+          setMicVolume(Math.min(100, Math.round((avg / 128) * 100)));
+          animationFrameRef.current = requestAnimationFrame(updateVolume);
+        };
+        updateVolume();
+      }
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const chosenMime = preferredTypes.find((t) => {
+        try {
+          return MediaRecorder.isTypeSupported(t);
+        } catch {
+          return false;
+        }
+      });
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      recordedChunksRef.current = [];
+      recorderCanceledRef.current = false;
+      mediaRecorderRef.current = recorder;
+      activeEngineRef.current = 'media_recorder';
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const wasCanceled = recorderCanceledRef.current;
+        const chunks = recordedChunksRef.current;
+        recordedChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        activeEngineRef.current = 'none';
+        cleanupAudioStream();
+        setIsListening(false);
+
+        if (wasCanceled || chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 400) {
+          setErrorMessage('Recording was too short. Tap the microphone, speak clearly, then tap Done.');
+          return;
+        }
+
+        setIsProcessing(true);
+        setLiveSpeech('Transcribing your voice...');
+        try {
+          const base64Audio = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const result = typeof reader.result === 'string' ? reader.result : '';
+              const base64Part = result.includes(',') ? result.split(',')[1] : result;
+              resolve(base64Part);
+            };
+            reader.onerror = () => reject(new Error('Failed to read audio'));
+            reader.readAsDataURL(blob);
+          });
+
+          const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/+$/, '');
+          const resp = await fetch(`${apiBase}/api/assistant/transcribe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64: base64Audio,
+              mimeType: blob.type || 'audio/webm',
+            }),
+          });
+
+          if (!resp.ok) throw new Error('Transcription failed');
+          const data = await resp.json();
+          const spoken = (data.transcript || '').trim();
+          setLiveSpeech('');
+          setIsProcessing(false);
+
+          if (spoken) {
+            submitCommandRef.current(spoken);
+          } else {
+            setErrorMessage('No speech heard. Please tap the microphone, speak clearly, and tap Done.');
+          }
+        } catch (err) {
+          console.warn('Audio transcription fallback error:', err);
+          setLiveSpeech('');
+          setIsProcessing(false);
+          setErrorMessage(
+            'Could not transcribe voice recording. Make sure you are connected to the internet, or type your command below.'
+          );
+        }
+      };
+
+      recorder.start();
+      setIsListening(true);
+      setErrorMessage(null);
+      setLiveSpeech('Recording... Speak now, then tap Done.');
+
+      // Safety auto-stop after 12 seconds so recordings stay fast
+      recorderMaxTimerRef.current = window.setTimeout(() => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.stop();
+        }
+      }, 12000);
+    } catch (err: any) {
+      console.warn('MediaRecorder mic access error:', err);
+      cleanupAudioStream();
+      setIsListening(false);
+      activeEngineRef.current = 'none';
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setErrorMessage(
+          'Microphone permission is blocked. Please allow Microphone access for HARMONY in your device or browser settings, then tap the mic again.'
+        );
+      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+        setErrorMessage('No microphone found on this device. You can type or tap the quick commands below.');
+      } else {
+        setErrorMessage('Could not access microphone. Please tap again or type your command below.');
+      }
+    }
+  }, [cleanupAudioStream]);
+
+  useEffect(() => {
+    startMediaRecorderRef.current = startMediaRecorderFallback;
+  }, [startMediaRecorderFallback]);
+
+  // Stop listening and finalize captured speech across all engines
   const stopListening = useCallback(() => {
     soundFx.playClick();
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+
+    if (activeEngineRef.current === 'native_android') {
+      try {
+        (window as any).HarmonyNativeVoice?.stopListening?.();
+      } catch {
+        // ignore
+      }
+      // Keep waiting briefly for Android onResults; fallback if already captured partial
+      const partial = transcriptRef.current.trim();
+      setTimeout(() => {
+        if (activeEngineRef.current === 'native_android') {
+          activeEngineRef.current = 'none';
+          setIsListening(false);
+          setMicVolume(0);
+          if (partial) {
+            transcriptRef.current = '';
+            setLiveSpeech('');
+            submitCommand(partial);
+          }
+        }
+      }, 700);
+      return;
+    }
+
+    if (activeEngineRef.current === 'media_recorder') {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop();
+      } else {
+        cleanupAudioStream();
+        setIsListening(false);
+        activeEngineRef.current = 'none';
+      }
+      return;
+    }
+
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -960,18 +1284,21 @@ export const VoiceAssistantModal: React.FC = () => {
         // ignore
       }
     }
+    activeEngineRef.current = 'none';
     cleanupAudioStream();
     setIsListening(false);
 
     const pendingText = transcriptRef.current.trim();
     if (pendingText) {
+      transcriptRef.current = '';
       submitCommand(pendingText);
     }
   }, [cleanupAudioStream, submitCommand]);
 
-  // Start listening with microphone audio capture and Web Speech API
+  // Start listening: Tier 1 Native Android -> Tier 2 Web Speech API -> Tier 3 MediaRecorder + Gemini Transcribe
   const startListening = async () => {
     soundFx.playClick();
+    soundFx.stopSpeech();
     setErrorMessage(null);
     setLiveSpeech('');
     transcriptRef.current = '';
@@ -986,14 +1313,41 @@ export const VoiceAssistantModal: React.FC = () => {
       silenceTimerRef.current = null;
     }
 
-    // 1. Explicitly request microphone stream to trigger browser permission prompt if needed
-    let stream: MediaStream | null = null;
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    // TIER 1: Native Android SpeechRecognizer bridge (HARMONY Android APK)
+    // Never opens getUserMedia so Android's hardware microphone is not locked!
+    const nativeVoice = (window as any).HarmonyNativeVoice;
+    if (nativeVoice && typeof nativeVoice.startListening === 'function') {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeEngineRef.current = 'native_android';
+        setIsListening(true);
+        nativeVoice.startListening();
+        return;
+      } catch (err) {
+        console.warn('Native Android voice start error, falling back:', err);
+        activeEngineRef.current = 'none';
+        setIsListening(false);
+      }
+    }
+
+    // TIER 2: Browser Web Speech API (Chrome / Edge / Android Chrome PWA)
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      // TIER 3: Universal MediaRecorder + Gemini Transcribe fallback (Firefox / Safari / WebViews without SpeechRecognition)
+      await startMediaRecorderFallback();
+      return;
+    }
+
+    // CRITICAL FOR ANDROID CHROME / MOBILE:
+    // Opening getUserMedia simultaneously on mobile locks the Android hardware mic away from SpeechRecognition.
+    // Only open a separate getUserMedia waveform analyser on desktop browsers!
+    const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (!isMobileDevice && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         mediaStreamRef.current = stream;
 
-        // Set up Web Audio Analyser to show real-time live volume bounce
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -1036,30 +1390,17 @@ export const VoiceAssistantModal: React.FC = () => {
           cleanupAudioStream();
           return;
         }
-        // Proceed anyway in case SpeechRecognition has its own permission handler
       }
     }
 
-    // 2. Initialize or start SpeechRecognition
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setErrorMessage(
-        'Your current browser does not have speech-to-text built in. Please tap any quick command below or type your request.'
-      );
-      setIsListening(false);
-      cleanupAudioStream();
-      return;
-    }
-
     try {
-      // Create fresh recognition instance for clean session state
       const recognition = new SpeechRecognition();
-      recognition.continuous = true;
+      // Mobile Chrome SpeechRecognition works reliably with single-utterance mode (continuous=false)
+      recognition.continuous = !isMobileDevice;
       recognition.interimResults = true;
       recognition.lang = 'en-US';
       recognition.maxAlternatives = 1;
+      activeEngineRef.current = 'web_speech';
 
       recognition.onstart = () => {
         setIsListening(true);
@@ -1082,15 +1423,20 @@ export const VoiceAssistantModal: React.FC = () => {
         const currentText = (finalTranscript + ' ' + interimTranscript).trim();
         transcriptRef.current = currentText;
         setLiveSpeech(currentText);
-
-        // Auto-submit after 1.6s of silence once words have been spoken
-        if (silenceTimerRef.current) {
-          clearTimeout(silenceTimerRef.current);
+        if (isMobileDevice && currentText) {
+          setMicVolume(45);
         }
-        if (currentText.length >= 3) {
-          silenceTimerRef.current = setTimeout(() => {
-            stopListening();
-          }, 1600);
+
+        // Auto-submit after 1.6s of silence once words have been spoken (desktop continuous mode)
+        if (!isMobileDevice) {
+          if (silenceTimerRef.current) {
+            clearTimeout(silenceTimerRef.current);
+          }
+          if (currentText.length >= 3) {
+            silenceTimerRef.current = setTimeout(() => {
+              stopListening();
+            }, 1600);
+          }
         }
       };
 
@@ -1098,53 +1444,48 @@ export const VoiceAssistantModal: React.FC = () => {
         console.warn('Speech recognition notice/error:', event.error);
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           setErrorMessage(
-            'Microphone access was denied. Please allow microphone permissions in your browser address bar.'
+            'Microphone access was denied. Please allow microphone permissions in your browser or phone settings.'
           );
           cleanupAudioStream();
           setIsListening(false);
+          activeEngineRef.current = 'none';
         } else if (event.error === 'no-speech') {
-          // No speech detected yet - keep stream active unless user stops
           if (!transcriptRef.current.trim()) {
             setErrorMessage('No speech heard yet. Please speak clearly into your microphone.');
           }
-        } else if (event.error === 'network') {
-          setErrorMessage(
-            'Speech service network issue. You can tap any of the quick voice buttons below or type.'
-          );
+        } else if (event.error === 'network' || event.error === 'audio-capture') {
+          // Fall back to MediaRecorder + Gemini transcription on WebViews where Google Web Speech fails
           cleanupAudioStream();
           setIsListening(false);
+          activeEngineRef.current = 'none';
+          startMediaRecorderFallback();
         } else if (event.error !== 'aborted') {
           setErrorMessage(`Speech recognition notice: ${event.error}. You can also type or tap below.`);
           cleanupAudioStream();
           setIsListening(false);
+          activeEngineRef.current = 'none';
         }
       };
 
       recognition.onend = () => {
-        // If the speech ended and we captured an utterance, execute it
         const captured = transcriptRef.current.trim();
+        transcriptRef.current = '';
+        activeEngineRef.current = 'none';
+        cleanupAudioStream();
+        setIsListening(false);
         if (captured) {
           submitCommand(captured);
         }
-        cleanupAudioStream();
-        setIsListening(false);
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch (err: any) {
-      console.warn('Recognition start error:', err);
-      // If already started, stop and restart
-      try {
-        if (recognitionRef.current) {
-          recognitionRef.current.stop();
-        }
-      } catch {
-        // ignore
-      }
+      console.warn('Recognition start error, falling back to MediaRecorder:', err);
       cleanupAudioStream();
       setIsListening(false);
-      setErrorMessage('Could not initialize microphone. Please tap again or use quick commands.');
+      activeEngineRef.current = 'none';
+      await startMediaRecorderFallback();
     }
   };
 
