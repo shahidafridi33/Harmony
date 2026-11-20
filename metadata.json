@@ -1,0 +1,6 @@
+{
+  "name": "Smart Home Manager for Seniors & Caregivers",
+  "description": "Accessible smart home manager designed for elderly residents and caregivers with medication reminders, appliance controls, location safety, camera view, and emergency SOS.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

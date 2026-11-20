@@ -1,0 +1,1497 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Mic,
+  MicOff,
+  X,
+  Volume2,
+  Send,
+  Sparkles,
+  ArrowLeft,
+  HelpCircle,
+  AlertCircle,
+  RotateCcw,
+  RefreshCw,
+  Loader2,
+} from 'lucide-react';
+import { useSmartHome } from '../context/SmartHomeContext';
+import { soundFx } from '../utils/audio';
+import { getAdaptiveWeather } from '../utils/weather';
+import { parseElderlyVoiceCommand } from '../utils/voiceParser';
+
+export const VoiceAssistantModal: React.FC = () => {
+  const {
+    isVoiceModalOpen,
+    setIsVoiceModalOpen,
+    contrastMode,
+    voiceSpeed,
+    currentUser,
+    lights,
+    ac,
+    medications,
+    reminders,
+    addReminder,
+    editReminder,
+    toggleReminder,
+    addMedication,
+    unmarkMedicationTaken,
+    markMedicationTaken,
+    toggleLight,
+    setLightBrightness,
+    setAllLights,
+    updateAC,
+    triggerEmergencyAlert,
+    transitionToNextDay,
+  } = useSmartHome();
+
+  const [isListening, setIsListening] = useState(false);
+  const [liveSpeech, setLiveSpeech] = useState('');
+  const [typedText, setTypedText] = useState('');
+  const [lastQuery, setLastQuery] = useState('');
+  const [lastResponse, setLastResponse] = useState<string>('');
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hasSpeechRecognition, setHasSpeechRecognition] = useState(false);
+  const [micVolume, setMicVolume] = useState<number>(0); // 0 to 100 for live waveform
+
+  // Multi-turn conversation history for intelligent context and disambiguation
+  const [conversationHistory, setConversationHistory] = useState<
+    Array<{ role: 'user' | 'model'; text: string }>
+  >([]);
+  const historyRef = useRef<Array<{ role: 'user' | 'model'; text: string }>>([]);
+  useEffect(() => {
+    historyRef.current = conversationHistory;
+  }, [conversationHistory]);
+
+  const recognitionRef = useRef<any>(null);
+  const transcriptRef = useRef<string>('');
+  const silenceTimerRef = useRef<any>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const awaitingClarificationRef = useRef<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Stop mic audio stream and volume analyser
+  const cleanupAudioStream = useCallback(() => {
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
+      try {
+        audioContextRef.current.close();
+      } catch {
+        // ignore
+      }
+      audioContextRef.current = null;
+    }
+    setMicVolume(0);
+  }, []);
+
+  // Safe close handler that stops audio & recognition
+  const handleClose = useCallback(() => {
+    soundFx.playClick();
+    soundFx.stopSpeech();
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    cleanupAudioStream();
+    setIsListening(false);
+    setIsProcessing(false);
+    setLiveSpeech('');
+    setErrorMessage(null);
+    setIsVoiceModalOpen(false);
+  }, [setIsVoiceModalOpen, cleanupAudioStream]);
+
+  // Global ESC key listener to exit modal anytime
+  useEffect(() => {
+    if (!isVoiceModalOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClose();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isVoiceModalOpen, handleClose]);
+
+  // Check SpeechRecognition capability on mount
+  useEffect(() => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (SpeechRecognition) {
+      setHasSpeechRecognition(true);
+    } else {
+      setHasSpeechRecognition(false);
+    }
+  }, []);
+
+  // Cleanup on unmount or when modal closes
+  useEffect(() => {
+    if (!isVoiceModalOpen) {
+      cleanupAudioStream();
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+    }
+  }, [isVoiceModalOpen, cleanupAudioStream]);
+
+  // Process and execute spoken or typed command
+  const submitCommand = useCallback(
+    (text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+
+      // Clear live speech and typed text
+      setTypedText('');
+      setLiveSpeech('');
+      transcriptRef.current = '';
+      setLastQuery(cleaned);
+      setErrorMessage(null);
+
+      // Conversational exit commands
+      const lower = cleaned.toLowerCase();
+      if (
+        lower === 'close' ||
+        lower === 'exit' ||
+        lower === 'go back' ||
+        lower === 'quit' ||
+        lower === 'done' ||
+        lower === 'bye' ||
+        lower === 'close voice assistant' ||
+        lower === 'exit voice assistant' ||
+        lower === 'back to home'
+      ) {
+        soundFx.speak('Closing voice assistant.', voiceSpeed);
+        setTimeout(() => {
+          handleClose();
+        }, 600);
+        return;
+      }
+
+      // 1. Critical safety emergency voice triggers
+      const isEmergencyTrigger =
+        lower.includes('emergency') ||
+        lower.includes('call 911') ||
+        lower.includes('call for help') ||
+        lower.includes('i fell') ||
+        lower.includes('fallen') ||
+        lower.includes('send ambulance') ||
+        lower === 'help' ||
+        lower === 'help me';
+
+      if (isEmergencyTrigger) {
+        triggerEmergencyAlert('voice_emergency');
+        const emergencyReply = `Emergency alert activated, ${currentUser?.name || 'Arthur'}. Help has been requested and your caregiver has been notified with your exact location.`;
+        setLastResponse(emergencyReply);
+        setConversationHistory((prev) => [
+          ...prev,
+          { role: 'user', text: cleaned },
+          { role: 'model', text: emergencyReply },
+        ]);
+        soundFx.speak(emergencyReply, voiceSpeed);
+        return;
+      }
+
+      // Helper to execute a local parsed payload immediately
+      const executeLocalResult = (localResult: ReturnType<typeof parseElderlyVoiceCommand>) => {
+        if (localResult.actionPayload) {
+          const p = localResult.actionPayload;
+          if (p.addMedicationAction) {
+            addMedication({
+              name: p.addMedicationAction.name,
+              dosage: p.addMedicationAction.dosage || 'Prescribed dose',
+              timing: p.addMedicationAction.timing || '08:00 AM (Morning)',
+              frequency: p.addMedicationAction.frequency || 'Daily',
+              instructions: p.addMedicationAction.instructions || 'Take with water',
+              pillColor: 'purple',
+              pillsRemaining: 30,
+            });
+          } else if (p.reminderAction) {
+            const isDaily =
+              /\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|recurring|repeat|repeating)\b/i.test(cleaned) ||
+              p.reminderAction.scheduleType === 'daily';
+            const schedType = isDaily ? 'daily' : 'today';
+            addReminder({
+              title: p.reminderAction.title,
+              time: p.reminderAction.time,
+              scheduleType: schedType,
+              dateLabel: schedType === 'daily' ? 'Daily' : 'Today',
+              category: 'general',
+              priority: 'normal',
+            });
+          }
+          if (p.allLightsAction) {
+            setAllLights(p.allLightsAction.turnOn);
+          } else if (p.lightAction) {
+            const light = lights.find((l) => l.roomKey === p.lightAction?.roomKey);
+            if (light) {
+              if (typeof p.lightAction.brightness === 'number') {
+                setLightBrightness(light.id, p.lightAction.brightness);
+              } else if (light.isOn !== p.lightAction.turnOn) {
+                toggleLight(light.id);
+              }
+            }
+          } else if (p.acAction) {
+            updateAC(p.acAction);
+          } else if (p.medicationAction && p.medicationAction.medicationId) {
+            if (p.medicationAction.markTaken === false) {
+              unmarkMedicationTaken(p.medicationAction.medicationId);
+            } else {
+              markMedicationTaken(p.medicationAction.medicationId);
+            }
+          } else if (p.advanceDay) {
+            transitionToNextDay({ isSimulated: false });
+          }
+        }
+        awaitingClarificationRef.current = false;
+        setConversationHistory((prev) => [
+          ...prev,
+          { role: 'user', text: cleaned },
+          { role: 'model', text: localResult.responseText },
+        ]);
+        setLastResponse(localResult.responseText);
+        soundFx.speak(localResult.responseText, voiceSpeed);
+      };
+
+      // 1.5 Instant client-side fast-path (<5ms) for deterministic single-intent smart-home/time/weather/med-status commands
+      const isSimpleSingleIntent =
+        !awaitingClarificationRef.current &&
+        cleaned.length <= 90 &&
+        !/\band\b|\bthen\b|\balso\b/i.test(lower);
+
+      if (isSimpleSingleIntent) {
+        const isInstantGreeting =
+          /^(?:hi|hello|hey|good morning|good afternoon|good evening|good night|thanks|thank you)(?:\s+harmony)?[.!?]*$/i.test(lower);
+        const isInstantTimeOrWeather =
+          /\b(?:what(?:'s| is) the time|what time is it|current time|what day is it|today'?s date|what(?:'s| is) the weather|weather outside|how(?:'s| is) the weather)\b/i.test(lower);
+        const isInstantDeviceControl =
+          /\b(?:turn (?:on|off)|switch (?:on|off)|dim|brighten|brightness|set (?:the )?(?:ac|air conditioner|thermostat|temperature|temp|fan)|make it (?:cooler|warmer|colder|hotter)|cool mode|heat mode|eco mode)\b/i.test(lower);
+        const isInstantMedStatus =
+          /^(?:did i take|have i taken|what are my|check my)\s+(?:my\s+)?(?:morning\s+|afternoon\s+|evening\s+)?(?:pills?|meds?|medications?|medicine)\??$/i.test(lower);
+
+        if (isInstantGreeting || isInstantTimeOrWeather || isInstantDeviceControl || isInstantMedStatus) {
+          const localFast = parseElderlyVoiceCommand(cleaned, {
+            lights,
+            ac,
+            medications,
+            reminders,
+            currentUser,
+          });
+          if (localFast.intent !== 'unknown') {
+            executeLocalResult(localFast);
+            return;
+          }
+        }
+      }
+
+      // Abort any stale in-flight request before starting a new one
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+
+      setLastResponse('');
+      setIsProcessing(true);
+
+      // 2. Query fast Gemini AI endpoint with conversation history and home context
+      const weather = getAdaptiveWeather();
+      const homeContext = {
+        userName: currentUser?.name || 'there',
+        currentTime: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+        currentDate: new Date().toLocaleDateString('en-US', {
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+          year: 'numeric',
+        }),
+        weather: `${weather.temperature}°F, ${weather.condition}`,
+        indoorTemp: ac?.targetTemp || 72,
+        ac: {
+          power: ac?.power ?? true,
+          currentTemp: ac?.currentTemp ?? 70,
+          targetTemp: ac?.targetTemp ?? 72,
+          fan: ac?.fan ?? 'auto',
+          mode: ac?.mode ?? 'cool',
+          room: ac?.room ?? 'Living Room & Master Suite',
+        },
+        medications: medications.map((m) => ({
+          id: m.id,
+          name: m.name,
+          dosage: m.dosage,
+          timing: m.timing,
+          takenToday: m.takenToday,
+          takenAt: m.takenAt,
+          instructions: m.instructions,
+        })),
+        reminders: reminders.map((r) => ({
+          id: r.id,
+          title: r.title,
+          time: r.time,
+          scheduleType: r.scheduleType,
+          completed: r.completed,
+        })),
+        lights: lights.map((l) => ({
+          id: l.id,
+          name: l.name,
+          roomKey: l.roomKey,
+          isOn: l.isOn,
+          brightness: l.brightness,
+        })),
+        remindersSummary: reminders.map((r) => `${r.title} at ${r.time}`).join(', ') || 'No reminders pending',
+        activeLights: lights.filter((l) => l.isOn).map((l) => `${l.name} (${l.brightness}%)`).join(', ') || 'All lights off',
+      };
+
+      const actionIntentRegex =
+        /\b(?:light|lights|lamp|brightness|dim|brighten|bedroom|living|kitchen|hallway|bathroom|ac|a\/c|air\s*condition|thermostat|temperature|temp|fan|cool|heat|eco|remind|reminder|reminders|everyday|every\s*day|daily|schedule|alarm|med|meds|medication|medications|medicine|medicines|pill|pills|tablet|prescription|aspirin|lisinopril|calcium|metformin|dose|dosage|took|taken|swallowed|mark|unmark|mistake|finish|finished|complete|completed|done|next\s*day|tomorrow)\b/i;
+
+      const lastTurn = historyRef.current[historyRef.current.length - 1];
+      const needsStructuredActions =
+        awaitingClarificationRef.current ||
+        actionIntentRegex.test(cleaned) ||
+        Boolean(lastTurn && lastTurn.role === 'model' && lastTurn.text.includes('?'));
+
+      const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/+$/, '');
+
+      if (!needsStructuredActions) {
+        // Ultra-fast SSE streaming for pure general Q&A
+        fetch(`${apiBase}/api/assistant/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: cleaned,
+            homeContext,
+            conversationHistory: historyRef.current,
+          }),
+        })
+          .then(async (res) => {
+            window.clearTimeout(timeoutId);
+            if (!res.ok || !res.body) throw new Error('Stream failed');
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let fullText = '';
+
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+              for (const line of lines) {
+                const trimmedLine = line.trim();
+                if (!trimmedLine.startsWith('data:')) continue;
+                const payloadStr = trimmedLine.slice(5).trim();
+                if (!payloadStr) continue;
+                try {
+                  const evt = JSON.parse(payloadStr);
+                  if (evt.error) throw new Error(evt.error);
+                  if (evt.delta) {
+                    fullText += evt.delta;
+                    const cleanedLive = fullText.replace(/[*#_~`]/g, '').replace(/\s+/g, ' ').trimStart();
+                    setLastResponse(cleanedLive);
+                  }
+                } catch {
+                  // ignore partial JSON frames
+                }
+              }
+            }
+
+            const finalReply = fullText.replace(/[*#_~`]/g, '').replace(/\s+/g, ' ').trim();
+            if (!finalReply) throw new Error('Empty stream reply');
+
+            awaitingClarificationRef.current = false;
+            setLastResponse(finalReply);
+            setConversationHistory((prev) => [
+              ...prev,
+              { role: 'user', text: cleaned },
+              { role: 'model', text: finalReply },
+            ]);
+            soundFx.speak(finalReply, voiceSpeed);
+          })
+          .catch((err) => {
+            window.clearTimeout(timeoutId);
+            if (abortControllerRef.current !== controller) return;
+            console.warn('Stream error, using local fallback:', err);
+            const localResult = parseElderlyVoiceCommand(cleaned, {
+              lights,
+              ac,
+              medications,
+              reminders,
+              currentUser,
+            });
+            executeLocalResult(localResult);
+          })
+          .finally(() => {
+            window.clearTimeout(timeoutId);
+            if (abortControllerRef.current === controller) {
+              abortControllerRef.current = null;
+              setIsProcessing(false);
+            }
+          });
+        return;
+      }
+
+      fetch(`${apiBase}/api/assistant/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          prompt: cleaned,
+          homeContext,
+          conversationHistory: historyRef.current,
+        }),
+      })
+        .then(async (res) => {
+          window.clearTimeout(timeoutId);
+          if (!res.ok) throw new Error('AI assistant call failed');
+          const data = await res.json();
+          const reply = data.reply || `I heard you, ${currentUser?.name?.split(' ')[0] || 'there'}.`;
+          const actions = Array.isArray(data.actions) ? data.actions : [];
+          awaitingClarificationRef.current = Boolean(data.clarificationNeeded);
+
+          // Helper to resolve medication from either ID or Name
+          const resolveMed = (id?: string, name?: string) => {
+            if (id) {
+              const byId = medications.find(
+                (m) => m.id === id || m.id.replace(/[-_]/g, '') === id.replace(/[-_]/g, '')
+              );
+              if (byId) return byId;
+            }
+            if (name) {
+              const lower = name.toLowerCase().trim();
+              const byName = medications.find((m) => {
+                const mLower = m.name.toLowerCase();
+                return mLower.includes(lower) || lower.includes(mLower);
+              });
+              if (byName) return byName;
+            }
+            return undefined;
+          };
+
+          // Helper to extract reminder title and time from prompt
+          const parseReminderFromPrompt = (text: string) => {
+            const timeMatch = text.match(/(?:at|for|by)?\s*(\d{1,2}(?::\d{2})?)\s*(am|pm|a\.m\.|p\.m\.)/i);
+            let parsedTime = '08:00 PM';
+            if (timeMatch) {
+              let rawHourMin = timeMatch[1];
+              const isPM = /pm|p\.m\./i.test(timeMatch[2]);
+              if (!rawHourMin.includes(':')) rawHourMin = `${rawHourMin}:00`;
+              const [hStr, mStr] = rawHourMin.split(':');
+              parsedTime = `${String(parseInt(hStr, 10)).padStart(2, '0')}:${mStr} ${isPM ? 'PM' : 'AM'}`;
+            }
+
+            let cleanTitle = text
+              .replace(/add (?:a )?reminder (?:for me to|to)?/i, '')
+              .replace(/remind me (?:for me to|to)?/i, '')
+              .replace(/set (?:a )?(?:daily )?reminder (?:for me to|to)?/i, '')
+              .replace(/please/i, '')
+              .replace(/(?:at|for|by)?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)/i, '')
+              .replace(/\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|tonight|today|tomorrow|morning|afternoon|evening|night)\b/gi, '')
+              .replace(/^(?:to|for me to|for me)\s+/i, '')
+              .trim();
+
+            const isDaily = /\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|recurring|repeat|repeating)\b/i.test(text);
+
+            if (cleanTitle.length < 2 || /^(?:it|that|the same|something)$/i.test(cleanTitle)) {
+              if (reminders.length > 0) {
+                const lastRem = reminders[reminders.length - 1];
+                cleanTitle = lastRem.title;
+                parsedTime = lastRem.time || parsedTime;
+              } else {
+                cleanTitle = 'Personal Reminder';
+              }
+            } else {
+              cleanTitle = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
+            }
+
+            const schedType: 'today' | 'daily' = isDaily ? 'daily' : 'today';
+            return { title: cleanTitle, time: parsedTime, scheduleType: schedType };
+          };
+
+          // Helper to extract medication details from prompt
+          const parseMedicationFromPrompt = (text: string) => {
+            const timeMatch = text.match(/(?:at|for|by)?\s*(\d{1,2}(?::\d{2})?)\s*(am|pm|a\.m\.|p\.m\.)/i);
+            let parsedTiming = '08:00 AM (Morning)';
+            if (timeMatch) {
+              let rawHourMin = timeMatch[1];
+              const isPM = /pm|p\.m\./i.test(timeMatch[2]);
+              if (!rawHourMin.includes(':')) rawHourMin = `${rawHourMin}:00`;
+              const [hStr, mStr] = rawHourMin.split(':');
+              const formatted = `${String(parseInt(hStr, 10)).padStart(2, '0')}:${mStr} ${isPM ? 'PM' : 'AM'}`;
+              parsedTiming = `${formatted} (${isPM ? 'Evening' : 'Morning'})`;
+            }
+
+            const doseMatch = text.match(/(\d+\s*(?:mg|mcg|ml|tablets?|pills?|capsules?))/i);
+            const parsedDosage = doseMatch ? doseMatch[1] : 'Prescribed dose';
+
+            let cleanName = text
+              .replace(/add (?:a )?(?:new )?(?:medicine|medication|pill|prescription) (?:to my medication list|to my medicine list|to my medications|to my medicines|to medication list|to medicine list|for me)?/gi, '')
+              .replace(/(?:to my medication list|to my medicine list|to my medications|to my medicines|to medication list|to medicine list)/gi, '')
+              .replace(/add (?:a )?(?:new )?/gi, '')
+              .replace(/(?:at|for|by)?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)/gi, '')
+              .replace(/(\d+\s*(?:mg|mcg|ml|tablets?|pills?|capsules?))/gi, '')
+              .replace(/\b(?:daily|every day|every morning|every night|tonight|today|tomorrow)\b/gi, '')
+              .replace(/please/gi, '')
+              .trim();
+
+            cleanName = cleanName.replace(/^(?:a |an |the )/i, '').replace(/[\.,!]+$/, '').trim();
+            if (cleanName.length < 2 || /^(?:medicine|medication|pill)$/i.test(cleanName)) {
+              cleanName = 'New Medication';
+            } else {
+              cleanName = cleanName.charAt(0).toUpperCase() + cleanName.slice(1);
+            }
+
+            return { name: cleanName, dosage: parsedDosage, timing: parsedTiming };
+          };
+
+          // Execute any structured device actions returned by AI
+          for (const action of actions) {
+            if (action.type === 'add_medication') {
+              const parsed = parseMedicationFromPrompt(cleaned);
+              const name = action.medicationName || parsed.name;
+              const dosage = action.dosage || parsed.dosage;
+              const timing = action.timing || parsed.timing;
+              const frequency = action.frequency || 'Daily';
+              const instructions = action.instructions || 'Take with water';
+              addMedication({
+                name,
+                dosage,
+                timing,
+                frequency,
+                instructions,
+                pillColor: 'purple',
+                pillsRemaining: 30,
+              });
+            } else if (action.type === 'add_reminder') {
+              const parsed = parseReminderFromPrompt(cleaned);
+              const title = action.reminderTitle || parsed.title;
+              const time = action.reminderTime || action.timing || parsed.time;
+              const isDaily =
+                /\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|recurring|repeat|repeating)\b/i.test(cleaned) ||
+                action.scheduleType === 'daily' ||
+                parsed.scheduleType === 'daily';
+              const scheduleType: 'today' | 'daily' = isDaily ? 'daily' : 'today';
+
+              // If a today reminder already exists with the same title or time (e.g. from prior turn), update it to daily
+              const existingToday = reminders.find(
+                (r) =>
+                  !r.completed &&
+                  (r.title.toLowerCase() === title.toLowerCase() ||
+                    (title.length >= 4 && r.title.toLowerCase().includes(title.toLowerCase())) ||
+                    r.time === time)
+              );
+
+              if (existingToday && scheduleType === 'daily') {
+                editReminder(existingToday.id, {
+                  scheduleType: 'daily',
+                  dateLabel: 'Daily',
+                });
+              } else {
+                addReminder({
+                  title,
+                  time,
+                  scheduleType,
+                  dateLabel: scheduleType === 'daily' ? 'Daily' : 'Today',
+                  category: 'general',
+                  priority: 'normal',
+                });
+              }
+            } else if (action.type === 'complete_reminder') {
+              const targetTitle = (action.reminderTitle || '').toLowerCase();
+              const found = reminders.find(
+                (r) => r.title.toLowerCase().includes(targetTitle) || targetTitle.includes(r.title.toLowerCase())
+              );
+              if (found && !found.completed) {
+                toggleReminder(found.id);
+              }
+            } else if (action.type === 'unmark_medication') {
+              const target = resolveMed(action.medicationId, action.medicationName) || medications.find((m) => m.takenToday);
+              if (target && target.takenToday) {
+                unmarkMedicationTaken(target.id);
+              }
+            } else if (action.type === 'mark_medication') {
+              const target = resolveMed(action.medicationId, action.medicationName) || medications.find((m) => !m.takenToday);
+              if (target && !target.takenToday) {
+                markMedicationTaken(target.id);
+              }
+            } else if (action.type === 'turn_light_off') {
+              if (action.roomKey === 'all') {
+                setAllLights(false);
+              } else if (action.roomKey) {
+                const light = lights.find((l) => l.roomKey === action.roomKey);
+                if (light && light.isOn) toggleLight(light.id);
+              }
+            } else if (action.type === 'turn_light_on') {
+              if (action.roomKey === 'all') {
+                setAllLights(true);
+              } else if (action.roomKey) {
+                const light = lights.find((l) => l.roomKey === action.roomKey);
+                if (light && !light.isOn) toggleLight(light.id);
+              }
+            } else if (
+              action.type === 'set_light_brightness' ||
+              action.type === 'adjust_brightness' ||
+              typeof action.brightness === 'number'
+            ) {
+              let bVal =
+                typeof action.brightness === 'number' && action.brightness > 0
+                  ? action.brightness
+                  : undefined;
+              if (bVal === undefined) {
+                const match = cleaned.match(/(\d+)\s*(?:%|percent)?/);
+                if (match) bVal = parseInt(match[1], 10);
+              }
+              if (bVal === undefined) bVal = 80;
+              bVal = Math.max(10, Math.min(100, bVal));
+              const rKey = action.roomKey || 'bedroom';
+              if (rKey === 'all') {
+                for (const l of lights) {
+                  setLightBrightness(l.id, bVal);
+                }
+              } else {
+                const found = lights.find((l) => l.roomKey === rKey || l.id === rKey);
+                if (found) {
+                  setLightBrightness(found.id, bVal);
+                }
+              }
+            } else if (
+              action.type === 'set_ac_fan' ||
+              action.fan !== undefined
+            ) {
+              const fanVal: 'on' | 'auto' | 'off' =
+                action.fan === 'on' || action.fan === 'auto' || action.fan === 'off'
+                  ? action.fan
+                  : 'on';
+              updateAC({ fan: fanVal, ...(fanVal === 'on' || fanVal === 'auto' ? { power: true } : {}) });
+            } else if (
+              action.type === 'set_ac_power' ||
+              action.power !== undefined
+            ) {
+              const pVal = typeof action.power === 'boolean' ? action.power : true;
+              updateAC({ power: pVal });
+            } else if (
+              action.type === 'set_ac_mode' ||
+              action.mode !== undefined
+            ) {
+              const mVal: 'cool' | 'heat' | 'eco' =
+                action.mode === 'cool' || action.mode === 'heat' || action.mode === 'eco'
+                  ? action.mode
+                  : 'cool';
+              updateAC({ mode: mVal, power: true });
+            } else if (
+              action.type === 'set_ac_temp' &&
+              typeof action.targetTemp === 'number'
+            ) {
+              updateAC({ targetTemp: action.targetTemp, power: true });
+            }
+          }
+
+          // Safety guarantee: Medication addition imperative (never route to reminders)
+          const lowerCleaned = cleaned.toLowerCase();
+          const isAddMedicationIntent =
+            (/add.*(?:medication|medicine|pill|prescription)/i.test(lowerCleaned) ||
+             /(?:to|into|on).*(?:medication|medicine|pill)\s*(?:list|schedule)/i.test(lowerCleaned) ||
+             (/(?:new|add)\s*(?:medication|medicine|pill|prescription)/i.test(lowerCleaned)));
+
+          const hasAddMedicationAction = actions.some((a: any) => a.type === 'add_medication');
+          if (isAddMedicationIntent && !hasAddMedicationAction) {
+            const parsed = parseMedicationFromPrompt(cleaned);
+            addMedication({
+              name: parsed.name,
+              dosage: parsed.dosage,
+              timing: parsed.timing,
+              frequency: 'Daily',
+              instructions: 'Take with water',
+              pillColor: 'purple',
+              pillsRemaining: 30,
+            });
+          }
+
+          // Safety guarantee 1: Reminder creation imperative
+          const hasAddReminderAction = actions.some((a: any) => a.type === 'add_reminder');
+          const isAddReminderIntent =
+            !isAddMedicationIntent &&
+            (lowerCleaned.includes('remind me') ||
+              lowerCleaned.includes('add a reminder') ||
+              lowerCleaned.includes('set a reminder') ||
+              lowerCleaned.includes('new reminder') ||
+              (lowerCleaned.includes('reminder') &&
+                (lowerCleaned.includes('create') ||
+                  lowerCleaned.includes('make') ||
+                  lowerCleaned.includes('add') ||
+                  lowerCleaned.includes('set')))) &&
+            !lowerCleaned.includes('what are') &&
+            !lowerCleaned.includes('check');
+
+          if (isAddReminderIntent && !hasAddReminderAction) {
+            const parsed = parseReminderFromPrompt(cleaned);
+            addReminder({
+              title: parsed.title,
+              time: parsed.time,
+              scheduleType: parsed.scheduleType,
+              dateLabel: parsed.scheduleType === 'daily' ? 'Daily' : 'Today',
+              category: 'general',
+              priority: 'normal',
+            });
+          }
+
+          // Safety guarantee 2: Affirmative medication taken statement
+          const isNegation = /didn't|did not|haven't|have not|unmark|mistake|wrong|cancel|not taken/i.test(lowerCleaned);
+          const isInquiry = lowerCleaned.endsWith('?') || /did i|have i|do i|should i|what|which|when|status|check/i.test(lowerCleaned);
+          const isAffirmativeMed =
+            !isNegation &&
+            !isInquiry &&
+            /took|taken|swallowed|drank|mark.*taken/i.test(lowerCleaned) &&
+            /pill|pills|med|meds|medication|medicine|aspirin|lisinopril|calcium/i.test(lowerCleaned);
+
+          if (isAffirmativeMed && !actions.some((a: any) => a.type === 'mark_medication')) {
+            const targetMed =
+              medications.find(
+                (m) =>
+                  lowerCleaned.includes(m.name.toLowerCase()) ||
+                  m.name.toLowerCase().split(/\s+/).some((p) => p.length >= 4 && lowerCleaned.includes(p))
+              ) || medications.find((m) => !m.takenToday);
+
+            if (targetMed && !targetMed.takenToday) {
+              markMedicationTaken(targetMed.id);
+            }
+          }
+
+          // Maintain conversation thread for intelligent follow-ups and disambiguation
+          setConversationHistory((prev) => [
+            ...prev,
+            { role: 'user', text: cleaned },
+            { role: 'model', text: reply },
+          ]);
+
+          setLastResponse(reply);
+          soundFx.speak(reply, voiceSpeed);
+        })
+        .catch((err) => {
+          window.clearTimeout(timeoutId);
+          // If superseded by a newer request or modal closed, do nothing
+          if (abortControllerRef.current !== controller) return;
+          console.warn('AI chat error, using local fallback:', err);
+          const localResult = parseElderlyVoiceCommand(cleaned, {
+            lights,
+            ac,
+            medications,
+            reminders,
+            currentUser,
+          });
+          executeLocalResult(localResult);
+        })
+        .finally(() => {
+          window.clearTimeout(timeoutId);
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+            setIsProcessing(false);
+          }
+        });
+    },
+    [
+      voiceSpeed,
+      handleClose,
+      currentUser,
+      lights,
+      ac,
+      medications,
+      reminders,
+      addReminder,
+      editReminder,
+      toggleReminder,
+      addMedication,
+      unmarkMedicationTaken,
+      markMedicationTaken,
+      toggleLight,
+      setLightBrightness,
+      setAllLights,
+      updateAC,
+      triggerEmergencyAlert,
+      transitionToNextDay,
+    ]
+  );
+
+  // Stop listening and finalize captured speech
+  const stopListening = useCallback(() => {
+    soundFx.playClick();
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupAudioStream();
+    setIsListening(false);
+
+    const pendingText = transcriptRef.current.trim();
+    if (pendingText) {
+      submitCommand(pendingText);
+    }
+  }, [cleanupAudioStream, submitCommand]);
+
+  // Start listening with microphone audio capture and Web Speech API
+  const startListening = async () => {
+    soundFx.playClick();
+    setErrorMessage(null);
+    setLiveSpeech('');
+    transcriptRef.current = '';
+
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+
+    // 1. Explicitly request microphone stream to trigger browser permission prompt if needed
+    let stream: MediaStream | null = null;
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+
+        // Set up Web Audio Analyser to show real-time live volume bounce
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const audioCtx = new AudioCtx();
+          audioContextRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          analyserRef.current = analyser;
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const updateVolume = () => {
+            if (!analyserRef.current) return;
+            analyserRef.current.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              sum += dataArray[i];
+            }
+            const avg = sum / dataArray.length;
+            const normalized = Math.min(100, Math.round((avg / 128) * 100));
+            setMicVolume(normalized);
+            animationFrameRef.current = requestAnimationFrame(updateVolume);
+          };
+          updateVolume();
+        }
+      } catch (err: any) {
+        console.warn('Microphone permission or hardware access notice:', err);
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+          setErrorMessage(
+            'Microphone access is blocked by your browser. Please click the lock or microphone icon in your address bar and choose "Allow", then tap the mic again.'
+          );
+          setIsListening(false);
+          cleanupAudioStream();
+          return;
+        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+          setErrorMessage('No microphone found on this device. You can type or tap the quick commands below.');
+          setIsListening(false);
+          cleanupAudioStream();
+          return;
+        }
+        // Proceed anyway in case SpeechRecognition has its own permission handler
+      }
+    }
+
+    // 2. Initialize or start SpeechRecognition
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setErrorMessage(
+        'Your current browser does not have speech-to-text built in. Please tap any quick command below or type your request.'
+      );
+      setIsListening(false);
+      cleanupAudioStream();
+      return;
+    }
+
+    try {
+      // Create fresh recognition instance for clean session state
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setErrorMessage(null);
+      };
+
+      recognition.onresult = (event: any) => {
+        let interimTranscript = '';
+        let finalTranscript = '';
+
+        for (let i = 0; i < event.results.length; i++) {
+          const item = event.results[i];
+          if (item.isFinal) {
+            finalTranscript += item[0].transcript;
+          } else {
+            interimTranscript += item[0].transcript;
+          }
+        }
+
+        const currentText = (finalTranscript + ' ' + interimTranscript).trim();
+        transcriptRef.current = currentText;
+        setLiveSpeech(currentText);
+
+        // Auto-submit after 1.6s of silence once words have been spoken
+        if (silenceTimerRef.current) {
+          clearTimeout(silenceTimerRef.current);
+        }
+        if (currentText.length >= 3) {
+          silenceTimerRef.current = setTimeout(() => {
+            stopListening();
+          }, 1600);
+        }
+      };
+
+      recognition.onerror = (event: any) => {
+        console.warn('Speech recognition notice/error:', event.error);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setErrorMessage(
+            'Microphone access was denied. Please allow microphone permissions in your browser address bar.'
+          );
+          cleanupAudioStream();
+          setIsListening(false);
+        } else if (event.error === 'no-speech') {
+          // No speech detected yet - keep stream active unless user stops
+          if (!transcriptRef.current.trim()) {
+            setErrorMessage('No speech heard yet. Please speak clearly into your microphone.');
+          }
+        } else if (event.error === 'network') {
+          setErrorMessage(
+            'Speech service network issue. You can tap any of the quick voice buttons below or type.'
+          );
+          cleanupAudioStream();
+          setIsListening(false);
+        } else if (event.error !== 'aborted') {
+          setErrorMessage(`Speech recognition notice: ${event.error}. You can also type or tap below.`);
+          cleanupAudioStream();
+          setIsListening(false);
+        }
+      };
+
+      recognition.onend = () => {
+        // If the speech ended and we captured an utterance, execute it
+        const captured = transcriptRef.current.trim();
+        if (captured) {
+          submitCommand(captured);
+        }
+        cleanupAudioStream();
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (err: any) {
+      console.warn('Recognition start error:', err);
+      // If already started, stop and restart
+      try {
+        if (recognitionRef.current) {
+          recognitionRef.current.stop();
+        }
+      } catch {
+        // ignore
+      }
+      cleanupAudioStream();
+      setIsListening(false);
+      setErrorMessage('Could not initialize microphone. Please tap again or use quick commands.');
+    }
+  };
+
+  const replayAudio = () => {
+    if (lastResponse) {
+      soundFx.speak(lastResponse, voiceSpeed);
+    }
+  };
+
+  if (!isVoiceModalOpen) return null;
+
+  const isHighContrast = contrastMode === 'high-contrast';
+
+  const commonSeniorPhrases = [
+    { label: '🕒 "What\'s the time now?"', text: "What's the time now?" },
+    { label: '💊 "Did I take my pills?"', text: 'Did I take my pills?' },
+    { label: '↺ "I marked pill by mistake"', text: 'I marked my medicine by mistake' },
+    { label: '🌤️ "What is the weather?"', text: 'What is the weather outside?' },
+    { label: '💡 "Turn off bedroom light"', text: 'Turn off bedroom light' },
+    { label: '❄️ "Set AC to 72 degrees"', text: 'Set temperature to 72 degrees' },
+    { label: '⏰ "Remind me to drink water"', text: 'Remind me to drink water' },
+    { label: '🚨 "I need emergency help"', text: 'Emergency help me please' },
+  ];
+
+  const displayedUtterance = isListening && liveSpeech ? liveSpeech : lastQuery;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="voice-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-150"
+      onClick={handleClose}
+    >
+      {/* Modal Dialog Container - responsive sizing with fixed header & footer so close button never scrolls off */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-lg my-auto rounded-3xl shadow-2xl transition-all flex flex-col max-h-[92vh] sm:max-h-[88vh] overflow-hidden ${
+          isHighContrast
+            ? 'bg-black text-white border-2 border-yellow-300 ring-2 ring-yellow-400/20'
+            : 'bg-white text-slate-900 border border-slate-200'
+        }`}
+      >
+        {/* Pinned Sticky Header - Always in view with large accessible Close button */}
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3.5 flex items-center justify-between border-b ${
+            isHighContrast
+              ? 'border-yellow-300/40 bg-zinc-950'
+              : 'border-slate-200 bg-slate-50/80 backdrop-blur-sm'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 pr-2">
+            <div
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                isHighContrast
+                  ? 'bg-yellow-400 text-black'
+                  : 'bg-blue-100 text-blue-700'
+              }`}
+            >
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="voice-modal-title"
+                className={`text-lg sm:text-xl font-black tracking-tight truncate ${
+                  isHighContrast ? 'text-yellow-300' : 'text-slate-900'
+                }`}
+              >
+                Voice Assistant
+              </h2>
+              <p
+                className={`text-xs truncate ${
+                  isHighContrast ? 'text-zinc-200 font-bold' : 'text-slate-700 font-semibold'
+                }`}
+              >
+                {isListening ? 'Listening now... speak clearly' : 'Tap microphone to speak or pick a command'}
+              </p>
+            </div>
+          </div>
+
+          {/* Header Action Buttons */}
+          <div className="flex items-center gap-2 shrink-0">
+            {conversationHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playClick();
+                  setConversationHistory([]);
+                  setLastQuery('');
+                  setLastResponse('');
+                }}
+                className={`min-w-[44px] min-h-[44px] px-3 py-2 rounded-2xl flex items-center justify-center gap-1.5 transition-all active:scale-95 shrink-0 cursor-pointer ${
+                  isHighContrast
+                    ? 'bg-zinc-800 text-yellow-300 border border-yellow-300/50 hover:bg-zinc-700 font-bold'
+                    : 'bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold'
+                }`}
+                title="Start a new conversation"
+                aria-label="Start new conversation"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <span className="text-xs font-bold uppercase tracking-wide hidden xs:inline">New Topic</span>
+              </button>
+            )}
+
+            {/* Prominent Header Close Button */}
+            <button
+              type="button"
+              onClick={handleClose}
+              className={`min-w-[44px] min-h-[44px] px-3 py-2 rounded-2xl flex items-center justify-center gap-1.5 transition-all active:scale-95 shrink-0 cursor-pointer ${
+                isHighContrast
+                  ? 'bg-yellow-400 text-black font-extrabold hover:bg-yellow-300 border border-yellow-300 shadow-md'
+                  : 'bg-slate-200 hover:bg-slate-300 text-slate-800 shadow-sm'
+              }`}
+              aria-label="Exit Voice Assistant"
+              title="Exit Voice Assistant"
+            >
+              <X className="w-5 h-5 shrink-0" strokeWidth={2.8} />
+              <span className="text-xs font-bold uppercase tracking-wide hidden xs:inline">Close</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4 sm:space-y-5">
+          {/* Central Microphone Touch Zone */}
+          <div className="flex flex-col items-center justify-center text-center pt-2 pb-1">
+            <div className="relative mb-3 sm:mb-4 flex items-center justify-center">
+              {isListening && (
+                <>
+                  <div className="absolute inset-0 rounded-full bg-red-500/30 animate-ping" />
+                  <div className="absolute -inset-4 rounded-full border-2 border-red-400/50 animate-pulse" />
+                  <div className="absolute -inset-8 rounded-full border border-red-400/20 animate-pulse" />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={isListening ? stopListening : startListening}
+                className={`relative z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center shadow-xl transition-all active:scale-95 cursor-pointer ${
+                  isListening
+                    ? 'bg-red-600 text-white shadow-red-500/50 scale-105 ring-4 ring-red-400/50'
+                    : isHighContrast
+                    ? 'bg-yellow-400 text-black font-black hover:bg-yellow-300 shadow-yellow-400/40 ring-4 ring-yellow-400/30'
+                    : 'bg-blue-600 text-white hover:bg-blue-700 shadow-blue-500/40 ring-4 ring-blue-500/20'
+                }`}
+                aria-label={isListening ? 'Done speaking - Process command' : 'Start speaking voice command'}
+              >
+                {isListening ? (
+                  <>
+                    <MicOff className="w-8 h-8 sm:w-9 sm:h-9 mb-1 animate-pulse" />
+                    <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider">
+                      Done / Stop
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-8 h-8 sm:w-9 sm:h-9 mb-1" />
+                    <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider">
+                      Tap to Speak
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Microphone Status Guidance */}
+            <p
+              className={`text-xs sm:text-sm font-semibold max-w-xs transition-colors ${
+                isListening
+                  ? isHighContrast
+                    ? 'text-yellow-300 font-black'
+                    : 'text-red-700 font-extrabold'
+                  : isHighContrast
+                  ? 'text-zinc-200 font-bold'
+                  : 'text-slate-800 font-bold'
+              }`}
+            >
+              {isListening
+                ? 'Listening to your voice... Speak clearly or tap "Done" when finished.'
+                : 'Tap the microphone and tell me what you need.'}
+            </p>
+
+            {/* Live Reactive Audio Waveform Visualizer */}
+            {isListening && (
+              <div
+                className={`flex items-end justify-center gap-1.5 mt-3 h-8 px-4 py-1 rounded-full border ${
+                  isHighContrast
+                    ? 'bg-zinc-900 border-red-500/50'
+                    : 'bg-red-50 border-red-200'
+                }`}
+              >
+                {[12, 24, 18, 30, 20, 16, 26].map((baseHeight, idx) => {
+                  // Dynamically calculate wave height based on mic volume
+                  const dynamicHeight = Math.max(
+                    6,
+                    Math.min(28, Math.round(baseHeight * 0.3 + (micVolume / 100) * baseHeight * 1.2))
+                  );
+                  return (
+                    <span
+                      key={idx}
+                      className="w-1.5 bg-red-500 rounded-full transition-all duration-75"
+                      style={{
+                        height: `${dynamicHeight}px`,
+                      }}
+                    />
+                  );
+                })}
+                <span
+                  className={`text-[10px] font-bold ml-1.5 ${
+                    isHighContrast ? 'text-red-400 font-black' : 'text-red-700'
+                  }`}
+                >
+                  {micVolume > 5 ? 'Voice Detected' : 'Listening...'}
+                </span>
+              </div>
+            )}
+
+            {/* Error Message & Permission Help Banner */}
+            {errorMessage && (
+              <div
+                role="alert"
+                className={`mt-3 p-3.5 rounded-2xl w-full text-left transition-all border flex items-start gap-2.5 ${
+                  isHighContrast
+                    ? 'bg-zinc-950 border-yellow-300 text-yellow-300'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs sm:text-sm font-bold leading-snug">{errorMessage}</p>
+                  <button
+                    type="button"
+                    onClick={startListening}
+                    className={`mt-2 px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 ${
+                      isHighContrast
+                        ? 'bg-yellow-400 text-black hover:bg-yellow-300'
+                        : 'bg-amber-600 hover:bg-amber-700 text-white'
+                    }`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Try Microphone Again</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Current or Last Spoken / Submitted Query */}
+            {displayedUtterance && (
+              <div
+                className={`mt-3 p-3.5 rounded-2xl w-full text-left transition-all ${
+                  isHighContrast
+                    ? 'bg-zinc-900 border-2 border-yellow-300 text-white'
+                    : 'bg-slate-50 border border-slate-300 text-slate-900'
+                }`}
+              >
+                <span
+                  className={`text-[11px] sm:text-xs font-bold uppercase tracking-wider block mb-1 ${
+                    isHighContrast ? 'text-yellow-300' : 'text-blue-700'
+                  }`}
+                >
+                  {isListening ? 'Hearing in real-time:' : 'You said:'}
+                </span>
+                <p className="text-sm sm:text-base font-bold leading-relaxed break-words">
+                  "{displayedUtterance}"
+                </p>
+                {isListening && (
+                  <button
+                    type="button"
+                    onClick={stopListening}
+                    className={`mt-2 text-xs font-black hover:underline cursor-pointer flex items-center gap-1 ${
+                      isHighContrast ? 'text-yellow-300' : 'text-blue-700 font-extrabold'
+                    }`}
+                  >
+                    <span>✓ Tap here if finished speaking</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Immediate Thinking Indicator before first token arrives */}
+            {isProcessing && !lastResponse && (
+              <div
+                className={`mt-3 p-4 rounded-2xl w-full text-left flex items-center gap-3 animate-pulse ${
+                  isHighContrast
+                    ? 'bg-zinc-900 border-2 border-yellow-300 text-yellow-300'
+                    : 'bg-blue-50 border border-blue-200 text-blue-800'
+                }`}
+              >
+                <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                <span className="text-sm font-bold">Replying...</span>
+              </div>
+            )}
+
+            {/* Assistant Response Box (streams live as tokens arrive) */}
+            {lastResponse && (
+              <div
+                className={`mt-3 p-4 rounded-2xl w-full text-left transition-all animate-in slide-in-from-bottom-2 duration-200 ${
+                  isHighContrast
+                    ? 'bg-zinc-900 border-2 border-yellow-300 text-white'
+                    : 'bg-blue-50 border border-blue-200 text-slate-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                      isHighContrast ? 'text-yellow-300' : 'text-blue-700'
+                    }`}
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    Assistant Response
+                  </span>
+                  {isProcessing ? (
+                    <span className={`flex items-center gap-1 text-xs font-bold ${isHighContrast ? 'text-yellow-300' : 'text-blue-600'}`}>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> Typing...
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={replayAudio}
+                      className={`flex items-center gap-1 text-xs font-bold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                        isHighContrast
+                          ? 'text-yellow-300 hover:bg-yellow-400/20 underline'
+                          : 'text-blue-700 hover:bg-blue-100 hover:underline'
+                      }`}
+                    >
+                      <Volume2 className="w-4 h-4 shrink-0" /> Repeat Spoken Audio
+                    </button>
+                  )}
+                </div>
+                <p className="text-sm sm:text-base font-bold leading-relaxed break-words">
+                  {lastResponse}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Text input fallback for typing or editing voice commands */}
+          <div className="pt-1">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitCommand(typedText);
+              }}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+            >
+              <input
+                type="text"
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                placeholder="Or type a command (e.g. 'I marked my pill by mistake')"
+                className={`flex-1 min-h-[46px] px-3.5 rounded-xl border text-sm font-bold focus:outline-none focus:ring-2 ${
+                  isHighContrast
+                    ? 'bg-zinc-900 border-yellow-300 text-white placeholder-zinc-400 focus:ring-yellow-300'
+                    : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400 focus:ring-blue-500'
+                }`}
+              />
+              <button
+                type="submit"
+                disabled={!typedText.trim() || isProcessing}
+                className={`min-h-[46px] px-5 rounded-xl font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50 transition-all active:scale-95 shrink-0 cursor-pointer ${
+                  isHighContrast
+                    ? 'bg-yellow-400 text-black hover:bg-yellow-300'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white shadow-sm'
+                }`}
+              >
+                {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>{isProcessing ? 'Replying...' : 'Send'}</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Common Senior Quick Suggestions */}
+          <div className="pt-1">
+            <div className="flex items-center gap-1.5 mb-2.5">
+              <HelpCircle
+                className={`w-4 h-4 shrink-0 ${
+                  isHighContrast ? 'text-yellow-300' : 'text-slate-700'
+                }`}
+              />
+              <span
+                className={`text-xs font-bold uppercase tracking-wider ${
+                  isHighContrast ? 'text-yellow-300' : 'text-slate-800'
+                }`}
+              >
+                Or tap one to execute instantly:
+              </span>
+            </div>
+
+            {/* Responsive grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
+              {commonSeniorPhrases.map((phrase, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => submitCommand(phrase.text)}
+                  className={`p-3 rounded-xl text-left text-xs sm:text-sm font-bold transition-all active:scale-95 border min-h-[46px] flex items-center cursor-pointer ${
+                    isHighContrast
+                      ? 'bg-zinc-900 border-yellow-300/60 text-white hover:bg-zinc-800 hover:border-yellow-300 active:bg-yellow-400 active:text-black'
+                      : 'bg-slate-50 border-slate-300 text-slate-900 hover:bg-blue-50 hover:border-blue-400 hover:text-blue-900'
+                  }`}
+                >
+                  <span className="leading-snug">{phrase.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Pinned Sticky Footer */}
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3.5 border-t flex flex-col xs:flex-row items-center justify-between gap-2.5 ${
+            isHighContrast
+              ? 'border-yellow-300/40 bg-zinc-950'
+              : 'border-slate-200 bg-slate-50'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-1.5 text-xs ${
+              isHighContrast ? 'text-zinc-200 font-bold' : 'text-slate-700 font-semibold'
+            }`}
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isListening
+                  ? 'bg-red-500 animate-ping'
+                  : hasSpeechRecognition
+                  ? 'bg-green-500'
+                  : 'bg-amber-500'
+              }`}
+            />
+            <span
+              className={`text-xs truncate font-bold ${
+                isHighContrast ? 'text-zinc-200' : 'text-slate-800'
+              }`}
+            >
+              {isListening
+                ? 'Recording voice...'
+                : hasSpeechRecognition
+                ? 'Microphone ready'
+                : 'Text & Quick Mode ready'}
+            </span>
+          </div>
+
+          {/* Primary Big Exit Button */}
+          <button
+            type="button"
+            onClick={handleClose}
+            className={`w-full xs:w-auto min-h-[46px] px-5 py-2.5 rounded-2xl flex items-center justify-center gap-2 font-bold text-sm sm:text-base transition-all active:scale-95 shadow-md cursor-pointer ${
+              isHighContrast
+                ? 'bg-yellow-400 text-black hover:bg-yellow-300 border-2 border-yellow-300'
+                : 'bg-slate-900 hover:bg-slate-800 text-white'
+            }`}
+          >
+            <ArrowLeft className="w-5 h-5 shrink-0" />
+            <span>Return to Dashboard</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
