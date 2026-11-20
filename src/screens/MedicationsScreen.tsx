@@ -19,6 +19,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { MedicationItem } from '../types';
+import { useDeviceLocalClock } from '../hooks/useDeviceLocalClock';
+import { isMedicationOverdue } from '../utils/timeSort';
 
 export const MedicationsScreen: React.FC = () => {
   const {
@@ -36,6 +38,7 @@ export const MedicationsScreen: React.FC = () => {
     role,
   } = useSmartHome();
 
+  const currentTime = useDeviceLocalClock(5000);
   // Active view tab: 'schedule' or 'history'
   const [activeTab, setActiveTab] = useState<'schedule' | 'history'>('schedule');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'today' | 'yesterday'>('all');
@@ -43,19 +46,62 @@ export const MedicationsScreen: React.FC = () => {
   // Add / Edit Medication Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingSingleDose, setEditingSingleDose] = useState(false);
   const [name, setName] = useState('');
   const [dosage, setDosage] = useState('10 mg');
-  const [timing, setTiming] = useState('8:00 AM (With breakfast)');
+  const [timings, setTimings] = useState<string[]>(['8:00 AM (Breakfast)']);
   const [frequency, setFrequency] = useState('Daily');
   const [instructions, setInstructions] = useState('Take 1 tablet with full glass of water');
+
+  const getDoseCountForFrequency = (freq: string): number => {
+    if (freq === 'Twice a day') return 2;
+    if (freq === 'Every 8 hours') return 3;
+    return 1;
+  };
+
+  const getDefaultTimingsForFrequency = (freq: string, currentFirst?: string): string[] => {
+    const first = currentFirst?.trim() || '8:00 AM (Breakfast)';
+    if (freq === 'Twice a day') {
+      return [first, '7:00 PM (Dinner)'];
+    }
+    if (freq === 'Every 8 hours') {
+      return [first, '4:00 PM (Afternoon)', '10:00 PM (Bedtime)'];
+    }
+    return [first];
+  };
+
+  const handleFrequencyChange = (nextFreq: string) => {
+    soundFx.playClick();
+    setFrequency(nextFreq);
+
+    // When editing a single dose card that is already part of a multi-dose schedule, keep its single time input
+    if (editingId && editingSingleDose) {
+      return;
+    }
+
+    const requiredCount = getDoseCountForFrequency(nextFreq);
+    setTimings(prev => {
+      if (prev.length === requiredCount) return prev;
+      const defaults = getDefaultTimingsForFrequency(nextFreq, prev[0]);
+      if (prev.length < requiredCount) {
+        return [...prev, ...defaults.slice(prev.length, requiredCount)];
+      }
+      return prev.slice(0, requiredCount);
+    });
+  };
+
+  const updateTimingSlot = (index: number, value: string) => {
+    setTimings(prev => prev.map((t, i) => (i === index ? value : t)));
+  };
 
   const openAddModal = () => {
     soundFx.playClick();
     setEditingId(null);
+    setEditingSingleDose(false);
     setName('');
     setDosage('10 mg');
-    setTiming('8:00 AM (With breakfast)');
     setFrequency('Daily');
+    setTimings(['8:00 AM (Breakfast)']);
     setInstructions('Take 1 tablet with full glass of water');
     setIsModalOpen(true);
   };
@@ -63,34 +109,87 @@ export const MedicationsScreen: React.FC = () => {
   const openEditModal = (med: MedicationItem) => {
     soundFx.playClick();
     setEditingId(med.id);
+    const isAlreadyDoseEntry = /\(Dose \d+\)$/i.test(med.name) || med.frequency === 'Twice a day' || med.frequency === 'Every 8 hours';
+    setEditingSingleDose(isAlreadyDoseEntry);
     setName(med.name);
     setDosage(med.dosage);
-    setTiming(med.timing);
     setFrequency(med.frequency || 'Daily');
+    setTimings([med.timing || '8:00 AM (Breakfast)']);
     setInstructions(med.instructions);
     setIsModalOpen(true);
   };
 
   const handleSaveMedication = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const cleanName = name.trim();
+    if (!cleanName) return;
+
+    const cleanDosage = dosage.trim() || 'Prescribed dose';
+    const cleanFreq = frequency.trim() || 'Daily';
+    const cleanInstructions = instructions.trim() || 'Take as prescribed';
+    const cleanedTimings = timings
+      .map(t => t.trim())
+      .filter(Boolean);
+    const finalTimings = cleanedTimings.length > 0 ? cleanedTimings : ['8:00 AM (Breakfast)'];
 
     if (editingId) {
-      editMedication(editingId, {
-        name: name.trim(),
-        dosage: dosage.trim(),
-        timing: timing.trim(),
-        frequency: frequency.trim() || 'Daily',
-        instructions: instructions.trim() || 'Take as prescribed',
-      });
+      if (finalTimings.length > 1 && !editingSingleDose) {
+        // User upgraded a single-dose medication to multi-dose: update first dose and create the additional dose(s)
+        const baseName = cleanName.replace(/\s*\(Dose \d+\)$/i, '').trim();
+        editMedication(editingId, {
+          name: `${baseName} (Dose 1)`,
+          dosage: cleanDosage,
+          timing: finalTimings[0],
+          frequency: cleanFreq,
+          instructions: cleanInstructions,
+        });
+        for (let i = 1; i < finalTimings.length; i++) {
+          addMedication({
+            name: `${baseName} (Dose ${i + 1})`,
+            dosage: cleanDosage,
+            timing: finalTimings[i],
+            frequency: cleanFreq,
+            instructions: cleanInstructions,
+            pillColor: 'blue',
+            pillsRemaining: 30,
+          });
+        }
+        soundFx.speak(
+          `Updated ${baseName} to ${cleanFreq} with ${finalTimings.length} scheduled times.`
+        );
+      } else {
+        editMedication(editingId, {
+          name: cleanName,
+          dosage: cleanDosage,
+          timing: finalTimings[0],
+          frequency: cleanFreq,
+          instructions: cleanInstructions,
+        });
+      }
       soundFx.playSuccessChime();
+    } else if (finalTimings.length > 1) {
+      // Create an independent scheduled entry for each dose so every dose can be tracked & marked taken on time
+      finalTimings.forEach((slotTime, idx) => {
+        addMedication({
+          name: `${cleanName} (Dose ${idx + 1})`,
+          dosage: cleanDosage,
+          timing: slotTime,
+          frequency: cleanFreq,
+          instructions: cleanInstructions,
+          pillColor: 'blue',
+          pillsRemaining: 30,
+        });
+      });
+      soundFx.speak(
+        `Added ${cleanName} ${cleanFreq} at ${finalTimings.join(' and ')}.`
+      );
     } else {
       addMedication({
-        name: name.trim(),
-        dosage: dosage.trim(),
-        timing: timing.trim(),
-        frequency: frequency.trim() || 'Daily',
-        instructions: instructions.trim() || 'Take as prescribed',
+        name: cleanName,
+        dosage: cleanDosage,
+        timing: finalTimings[0],
+        frequency: cleanFreq,
+        instructions: cleanInstructions,
         pillColor: 'blue',
         pillsRemaining: 30,
       });
@@ -99,6 +198,7 @@ export const MedicationsScreen: React.FC = () => {
     setName('');
     setIsModalOpen(false);
     setEditingId(null);
+    setEditingSingleDose(false);
   };
 
   const isHighContrast = contrastMode === 'high-contrast';
@@ -310,7 +410,9 @@ export const MedicationsScreen: React.FC = () => {
                 </button>
               </div>
             ) : (
-              medications.map((med, idx) => (
+              medications.map((med, idx) => {
+                const isOverdue = isMedicationOverdue(med, currentTime);
+                return (
                 <div
                   key={med.id}
                   className={`p-4 sm:p-5 rounded-3xl border transition-all ${
@@ -318,6 +420,10 @@ export const MedicationsScreen: React.FC = () => {
                       ? isHighContrast
                         ? 'bg-zinc-950 border-2 border-emerald-400 text-white'
                         : 'bg-emerald-50/70 border-emerald-300 shadow-sm'
+                      : isOverdue
+                      ? isHighContrast
+                        ? 'bg-red-950 border-2 border-red-400 text-white'
+                        : 'bg-red-50/60 border-2 border-red-400 shadow-sm'
                       : isHighContrast
                       ? 'bg-black border-2 border-white text-white'
                       : 'bg-white border-slate-200 shadow-sm'
@@ -325,13 +431,15 @@ export const MedicationsScreen: React.FC = () => {
                 >
                   {/* Card Header: Icon, Dose #, Name, and Edit/Remove Buttons */}
                   <div className={`flex items-center justify-between gap-3 mb-3 pb-3 border-b ${
-                    isHighContrast ? 'border-zinc-800' : 'border-slate-200'
+                    isHighContrast ? 'border-zinc-800' : isOverdue ? 'border-red-200' : 'border-slate-200'
                   }`}>
                     <div className="flex items-center gap-3 min-w-0">
                       <div
                         className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 ${
                           med.takenToday
                             ? 'bg-emerald-600 text-white shadow-sm'
+                            : isOverdue
+                            ? 'bg-red-600 text-white shadow-sm'
                             : isHighContrast
                             ? 'bg-yellow-400 text-black font-black'
                             : 'bg-purple-100 text-purple-900'
@@ -340,9 +448,11 @@ export const MedicationsScreen: React.FC = () => {
                         <Pill className="w-6 h-6 sm:w-7 sm:h-7" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 mb-0.5">
+                        <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                           <span className={`text-[11px] font-bold uppercase tracking-wider ${
-                            isHighContrast ? 'text-purple-300' : 'text-purple-700'
+                            isOverdue
+                              ? isHighContrast ? 'text-red-300' : 'text-red-700'
+                              : isHighContrast ? 'text-purple-300' : 'text-purple-700'
                           }`}>
                             Dose #{idx + 1}
                           </span>
@@ -353,6 +463,10 @@ export const MedicationsScreen: React.FC = () => {
                                 : 'bg-emerald-100 text-emerald-950 border border-emerald-300'
                             }`}>
                               <Check className="w-3 h-3 stroke-[2.5]" /> Taken
+                            </span>
+                          ) : isOverdue ? (
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md flex items-center gap-0.5 bg-red-600 text-white animate-pulse">
+                              <Clock className="w-3 h-3 stroke-[2.5]" /> Overdue
                             </span>
                           ) : (
                             <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-md flex items-center gap-0.5 ${
@@ -411,24 +525,34 @@ export const MedicationsScreen: React.FC = () => {
                     {/* Scheduled Time Tile */}
                     <div
                       className={`p-3 rounded-2xl border flex items-center gap-3 ${
-                        isHighContrast
+                        isOverdue
+                          ? isHighContrast
+                            ? 'bg-red-900/70 border-red-400 text-white'
+                            : 'bg-red-100/80 border-red-300 text-red-950'
+                          : isHighContrast
                           ? 'bg-zinc-900 border-zinc-700 text-white'
                           : 'bg-slate-50 border-slate-200 text-slate-900'
                       }`}
                     >
                       <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        isHighContrast ? 'bg-zinc-800 text-purple-300' : 'bg-purple-100 text-purple-900'
+                        isOverdue
+                          ? 'bg-red-600 text-white'
+                          : isHighContrast ? 'bg-zinc-800 text-purple-300' : 'bg-purple-100 text-purple-900'
                       }`}>
                         <Clock className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
                         <span className={`block text-[10px] font-bold uppercase tracking-wider ${
-                          isHighContrast ? 'text-zinc-300' : 'text-slate-700'
+                          isOverdue
+                            ? isHighContrast ? 'text-yellow-300' : 'text-red-700'
+                            : isHighContrast ? 'text-zinc-300' : 'text-slate-700'
                         }`}>
-                          Scheduled Time
+                          {isOverdue ? 'Scheduled Time · Past Due' : 'Scheduled Time'}
                         </span>
                         <span className={`block text-xs sm:text-sm font-black truncate ${
-                          isHighContrast ? 'text-white' : 'text-slate-900'
+                          isOverdue
+                            ? isHighContrast ? 'text-white' : 'text-red-900'
+                            : isHighContrast ? 'text-white' : 'text-slate-900'
                         }`}>
                           {med.timing}
                         </span>
@@ -530,7 +654,8 @@ export const MedicationsScreen: React.FC = () => {
                     </div>
                   )}
                 </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -843,93 +968,50 @@ export const MedicationsScreen: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className={`block text-xs sm:text-sm font-extrabold uppercase tracking-wider mb-1.5 ${
-                    isHighContrast ? 'text-yellow-300' : 'text-slate-800'
-                  }`}>
-                    Dosage <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={dosage}
-                    onChange={e => setDosage(e.target.value)}
-                    placeholder="e.g. 500 mg, 1 tablet"
-                    className={`w-full min-h-[48px] px-4 rounded-xl border-2 text-sm sm:text-base font-bold focus:outline-none focus:ring-2 transition-all ${
-                      isHighContrast
-                        ? 'bg-zinc-900 text-white placeholder-zinc-400 border-yellow-300 focus:ring-yellow-300'
-                        : 'bg-white text-slate-900 placeholder-slate-400 border-slate-300 focus:ring-purple-600 focus:border-purple-600'
-                    }`}
-                  />
-                  {/* Quick dosage presets */}
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {['10 mg', '20 mg', '500 mg', '1 tablet', '2 drops'].map(dPreset => (
-                      <button
-                        key={dPreset}
-                        type="button"
-                        onClick={() => setDosage(dPreset)}
-                        className={`text-[10px] sm:text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-all ${
-                          dosage === dPreset
-                            ? isHighContrast
-                              ? 'bg-yellow-400 text-black border-yellow-400 font-black'
-                              : 'bg-purple-700 text-white border-purple-800 font-bold'
-                            : isHighContrast
-                            ? 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-yellow-300'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
-                        }`}
-                      >
-                        {dPreset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className={`block text-xs sm:text-sm font-bold uppercase tracking-wider mb-1.5 ${
-                    isHighContrast ? 'text-yellow-300' : 'text-slate-700'
-                  }`}>
-                    Timing & Schedule <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={timing}
-                    onChange={e => setTiming(e.target.value)}
-                    placeholder="e.g. 8:00 AM (With breakfast)"
-                    className={`w-full min-h-[48px] px-4 rounded-xl border text-sm sm:text-base font-semibold focus:outline-none focus:ring-2 transition-all ${
-                      isHighContrast
-                        ? 'bg-zinc-900 text-white placeholder-zinc-400 border-yellow-300 focus:ring-yellow-300'
-                        : 'bg-white text-slate-900 placeholder-slate-400 border-slate-200 focus:ring-purple-600 focus:border-purple-600'
-                    }`}
-                  />
-                  {/* Quick time selection presets */}
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {['8:00 AM (Breakfast)', '1:00 PM (Lunch)', '7:00 PM (Dinner)', '9:30 PM (Bedtime)', '10:00 AM', '2:00 PM'].map(preset => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setTiming(preset)}
-                        className={`text-[10px] sm:text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-all ${
-                          timing === preset
-                            ? isHighContrast
-                              ? 'bg-yellow-400 text-black border-yellow-400 font-black'
-                              : 'bg-purple-700 text-white border-purple-800 font-bold'
-                            : isHighContrast
-                            ? 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-yellow-300'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
+              <div>
+                <label className={`block text-xs sm:text-sm font-extrabold uppercase tracking-wider mb-1.5 ${
+                  isHighContrast ? 'text-yellow-300' : 'text-slate-800'
+                }`}>
+                  Dosage <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={dosage}
+                  onChange={e => setDosage(e.target.value)}
+                  placeholder="e.g. 500 mg, 1 tablet"
+                  className={`w-full min-h-[48px] px-4 rounded-xl border-2 text-sm sm:text-base font-bold focus:outline-none focus:ring-2 transition-all ${
+                    isHighContrast
+                      ? 'bg-zinc-900 text-white placeholder-zinc-400 border-yellow-300 focus:ring-yellow-300'
+                      : 'bg-white text-slate-900 placeholder-slate-400 border-slate-300 focus:ring-purple-600 focus:border-purple-600'
+                  }`}
+                />
+                {/* Quick dosage presets */}
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {['10 mg', '20 mg', '500 mg', '1 tablet', '2 drops'].map(dPreset => (
+                    <button
+                      key={dPreset}
+                      type="button"
+                      onClick={() => setDosage(dPreset)}
+                      className={`text-[10px] sm:text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                        dosage === dPreset
+                          ? isHighContrast
+                            ? 'bg-yellow-400 text-black border-yellow-400 font-black'
+                            : 'bg-purple-700 text-white border-purple-800 font-bold'
+                          : isHighContrast
+                          ? 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-yellow-300'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
+                      }`}
+                    >
+                      {dPreset}
+                    </button>
+                  ))}
                 </div>
               </div>
 
               <div>
-                <label className={`block text-xs sm:text-sm font-bold uppercase tracking-wider mb-1.5 ${
-                  isHighContrast ? 'text-yellow-300' : 'text-slate-700'
+                <label className={`block text-xs sm:text-sm font-extrabold uppercase tracking-wider mb-1.5 ${
+                  isHighContrast ? 'text-yellow-300' : 'text-slate-800'
                 }`}>
                   Frequency
                 </label>
@@ -938,8 +1020,8 @@ export const MedicationsScreen: React.FC = () => {
                     <button
                       key={freqOption}
                       type="button"
-                      onClick={() => setFrequency(freqOption)}
-                      className={`text-xs font-medium px-3 py-1.5 rounded-xl border transition-all ${
+                      onClick={() => handleFrequencyChange(freqOption)}
+                      className={`text-xs font-medium px-3 py-1.5 rounded-xl border transition-all cursor-pointer ${
                         frequency === freqOption
                           ? isHighContrast
                             ? 'bg-yellow-400 text-black border-yellow-400 font-black'
@@ -953,6 +1035,115 @@ export const MedicationsScreen: React.FC = () => {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className={`block text-xs sm:text-sm font-extrabold uppercase tracking-wider ${
+                    isHighContrast ? 'text-yellow-300' : 'text-slate-800'
+                  }`}>
+                    {timings.length > 1
+                      ? `Timing & Schedule (${timings.length} Doses / Day)`
+                      : 'Timing & Schedule'}{' '}
+                    <span className="text-red-500">*</span>
+                  </label>
+                </div>
+
+                {timings.length > 1 && (
+                  <p
+                    className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+                      isHighContrast
+                        ? 'bg-zinc-900 border-yellow-300/60 text-yellow-200'
+                        : 'bg-purple-50 border-purple-200 text-purple-900'
+                    }`}
+                  >
+                    Set each dose time below. Each dose will appear separately in the schedule so it can be marked taken on time.
+                  </p>
+                )}
+
+                {timings.map((slotValue, idx) => {
+                  const slotPresets =
+                    idx === 0
+                      ? ['8:00 AM (Breakfast)', '9:00 AM (Morning)', '10:00 AM', '1:00 PM (Lunch)']
+                      : idx === 1 && timings.length === 2
+                      ? ['6:00 PM (Evening)', '7:00 PM (Dinner)', '8:00 PM (Evening)', '9:30 PM (Bedtime)']
+                      : idx === 1
+                      ? ['1:00 PM (Lunch)', '2:00 PM (Afternoon)', '4:00 PM (Afternoon)', '5:00 PM']
+                      : ['8:00 PM (Evening)', '9:30 PM (Bedtime)', '10:00 PM (Bedtime)', '11:00 PM'];
+
+                  const slotLabel =
+                    timings.length === 1
+                      ? null
+                      : timings.length === 2
+                      ? idx === 0
+                        ? '1st Dose Time (Morning)'
+                        : '2nd Dose Time (Evening)'
+                      : `Dose ${idx + 1} Time`;
+
+                  return (
+                    <div
+                      key={idx}
+                      className={
+                        timings.length > 1
+                          ? `p-3 rounded-2xl border ${
+                              isHighContrast
+                                ? 'bg-zinc-950 border-zinc-700'
+                                : 'bg-slate-50 border-slate-200'
+                            }`
+                          : ''
+                      }
+                    >
+                      {slotLabel && (
+                        <label
+                          className={`block text-[11px] font-extrabold uppercase tracking-wider mb-1.5 ${
+                            isHighContrast ? 'text-yellow-300' : 'text-purple-800'
+                          }`}
+                        >
+                          {slotLabel}
+                        </label>
+                      )}
+                      <input
+                        type="text"
+                        required
+                        value={slotValue}
+                        onChange={e => updateTimingSlot(idx, e.target.value)}
+                        placeholder={
+                          idx === 0
+                            ? 'e.g. 8:00 AM (Breakfast)'
+                            : idx === 1 && timings.length === 2
+                            ? 'e.g. 7:00 PM (Dinner)'
+                            : 'e.g. 4:00 PM (Afternoon)'
+                        }
+                        className={`w-full min-h-[48px] px-4 rounded-xl border-2 text-sm sm:text-base font-bold focus:outline-none focus:ring-2 transition-all ${
+                          isHighContrast
+                            ? 'bg-zinc-900 text-white placeholder-zinc-400 border-yellow-300 focus:ring-yellow-300'
+                            : 'bg-white text-slate-900 placeholder-slate-400 border-slate-300 focus:ring-purple-600 focus:border-purple-600'
+                        }`}
+                      />
+                      {/* Quick time selection presets for this dose */}
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {slotPresets.map(preset => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => updateTimingSlot(idx, preset)}
+                            className={`text-[10px] sm:text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                              slotValue === preset
+                                ? isHighContrast
+                                  ? 'bg-yellow-400 text-black border-yellow-400 font-black'
+                                  : 'bg-purple-700 text-white border-purple-800 font-bold'
+                                : isHighContrast
+                                ? 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-yellow-300'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               <div>

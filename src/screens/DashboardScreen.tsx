@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
 import {
@@ -8,6 +8,7 @@ import {
   Video,
   Pill,
   AlertOctagon,
+  AlertTriangle,
   Sun,
   Moon,
   CloudMoon,
@@ -17,6 +18,11 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { getAdaptiveWeather } from '../utils/weather';
+import { useDeviceLocalClock } from '../hooks/useDeviceLocalClock';
+import {
+  isMedicationOverdue,
+  isReminderOverdue,
+} from '../utils/timeSort';
 
 export const DashboardScreen: React.FC = () => {
   const {
@@ -35,16 +41,8 @@ export const DashboardScreen: React.FC = () => {
     setActiveScreen(screen);
   };
 
-  // Dynamic greeting automatically based on local time
-  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 10000);
-    return () => clearInterval(timer);
-  }, []);
-
+  // Live local device clock (phone or computer) for greeting, weather, and overdue alerts
+  const currentTime = useDeviceLocalClock(5000);
   const localHour = currentTime.getHours();
 
   const greeting =
@@ -64,11 +62,20 @@ export const DashboardScreen: React.FC = () => {
   // Senior's first name only (no last name)
   const firstName = currentUser.name.split(' ')[0] || currentUser.name;
 
-  // Counts & stats for cards
-  const pendingReminders = reminders.filter(r => !r.completed).length;
-  const nextReminder = reminders.find(r => !r.completed);
-  const untakenMeds = medications.filter(m => !m.takenToday).length;
-  const nextMed = medications.find(m => !m.takenToday);
+  // Counts, overdue status (against device local clock), and stats for cards
+  const pendingRemindersList = reminders.filter(r => !r.completed);
+  const overdueRemindersList = pendingRemindersList.filter(r => isReminderOverdue(r, currentTime));
+  const pendingReminders = pendingRemindersList.length;
+  const hasOverdueReminders = overdueRemindersList.length > 0;
+  const featuredReminder = overdueRemindersList[0] || pendingRemindersList[0];
+
+  const untakenMedsList = medications.filter(m => !m.takenToday);
+  const overdueMedsList = untakenMedsList.filter(m => isMedicationOverdue(m, currentTime));
+  const untakenMeds = untakenMedsList.length;
+  const hasOverdueMeds = overdueMedsList.length > 0;
+  const featuredMed = overdueMedsList[0] || untakenMedsList[0];
+
+  const totalOverdueCount = overdueRemindersList.length + overdueMedsList.length;
   const activeLightsCount = lights.filter(l => l.isOn).length;
 
   // Distinct, unmistakably visible scaling across Regular (A), Large (A+), and Giant (A++),
@@ -175,22 +182,38 @@ export const DashboardScreen: React.FC = () => {
                   : isLarge
                   ? 'text-[12px] sm:text-[14px]'
                   : 'text-[11px] sm:text-[12px]'
-              } font-semibold text-emerald-600 dark:text-emerald-400 leading-tight [@media(max-height:520px)]:hidden`}
+              } font-bold leading-tight [@media(max-height:520px)]:hidden ${
+                totalOverdueCount > 0
+                  ? isHighContrast
+                    ? 'text-red-300'
+                    : 'text-red-700'
+                  : isHighContrast
+                  ? 'text-emerald-300'
+                  : 'text-emerald-600'
+              }`}
             >
-              <span className="w-[7px] h-[7px] rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span className="truncate">Home safe & sound</span>
+              <span
+                className={`w-[7px] h-[7px] rounded-full animate-pulse shrink-0 ${
+                  totalOverdueCount > 0 ? 'bg-red-600' : 'bg-emerald-500'
+                }`}
+              />
+              <span className="truncate">
+                {totalOverdueCount > 0
+                  ? `${totalOverdueCount} overdue ${totalOverdueCount === 1 ? 'item' : 'items'} past due`
+                  : 'Home safe & sound'}
+              </span>
             </div>
           </div>
         </div>
 
         {/* Compact Weather Badge */}
         <div
-          className={`flex items-center gap-1.5 px-[10px] py-[6px] [@media(max-height:580px)]:py-1 rounded-xl border shrink-0 ${
+          className={`flex items-center gap-1.5 px-[8px] sm:px-[10px] py-[6px] [@media(max-height:580px)]:py-1 rounded-xl border shrink-0 ${
             isGiant
-              ? 'text-[15px] sm:text-[17px]'
+              ? 'text-[14px] sm:text-[16px]'
               : isLarge
-              ? 'text-[13px] sm:text-[15px]'
-              : 'text-[12px] sm:text-[13px]'
+              ? 'text-[12.5px] sm:text-[14px]'
+              : 'text-[11.5px] sm:text-[13px]'
           } font-bold transition-colors ${
             isHighContrast
               ? 'bg-zinc-900 border-yellow-300 text-yellow-300'
@@ -203,23 +226,23 @@ export const DashboardScreen: React.FC = () => {
           title={`${weather.condition}: ${weather.description}`}
         >
           {weather.iconType === 'moon' && (
-            <Moon className={`w-[16px] h-[16px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
+            <Moon className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
           )}
           {weather.iconType === 'cloud-moon' && (
-            <CloudMoon className={`w-[16px] h-[16px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
+            <CloudMoon className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
           )}
           {weather.iconType === 'sunrise' && (
-            <Sunrise className={`w-[16px] h-[16px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
+            <Sunrise className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
           )}
           {weather.iconType === 'sunset' && (
-            <Sunset className={`w-[16px] h-[16px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-purple-600'}`} />
+            <Sunset className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-purple-600'}`} />
           )}
           {weather.iconType === 'sun' && (
-            <Sun className={`w-[16px] h-[16px] sm:w-[18px] sm:h-[18px] animate-spin-slow shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
+            <Sun className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] animate-spin-slow shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
           )}
           <span className="font-black tabular-nums">{weather.temperature}°F</span>
           <span
-            className={`hidden sm:inline text-[13px] font-semibold truncate max-w-[95px] ${
+            className={`hidden md:inline text-[13px] font-semibold truncate max-w-[90px] ${
               isHighContrast ? 'text-yellow-200' : 'text-slate-600'
             }`}
           >
@@ -234,7 +257,11 @@ export const DashboardScreen: React.FC = () => {
         <button
           onClick={() => handleCardClick('reminders')}
           className={`${cardBaseClass} ${
-            isHighContrast
+            hasOverdueReminders
+              ? isHighContrast
+                ? 'bg-red-950 border-2 border-red-400 ring-2 ring-red-400/40 text-white'
+                : 'bg-red-50 border-2 border-red-500 ring-2 ring-red-500/20 hover:border-red-600 shadow-sm text-slate-900'
+              : isHighContrast
               ? 'bg-black border-2 border-white hover:border-yellow-300 text-white'
               : 'bg-white border-slate-200 hover:border-indigo-400 hover:shadow-sm text-slate-900'
           }`}
@@ -242,29 +269,93 @@ export const DashboardScreen: React.FC = () => {
           <div className="flex items-center justify-between gap-1.5 w-full shrink-0">
             <div
               className={`${iconBoxBase} ${
-                isHighContrast ? 'bg-zinc-900 text-yellow-300 border border-yellow-300/40' : 'bg-indigo-100 text-indigo-800'
+                hasOverdueReminders
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : isHighContrast
+                  ? 'bg-zinc-900 text-yellow-300 border border-yellow-300/40'
+                  : 'bg-indigo-100 text-indigo-800'
               }`}
             >
-              <Bell className={iconSvgBase} />
+              {hasOverdueReminders ? (
+                <AlertTriangle className={iconSvgBase} />
+              ) : (
+                <Bell className={iconSvgBase} />
+              )}
             </div>
-            <span
-              className={`${badgeBase} ${
-                isHighContrast ? 'bg-zinc-800 text-yellow-300 border border-yellow-300/40' : 'bg-indigo-100 text-indigo-900'
-              }`}
-            >
-              {pendingReminders} Due
-            </span>
+            {hasOverdueReminders ? (
+              <span
+                className={`${badgeBase} bg-red-600 text-white shadow-xs animate-pulse flex items-center gap-1`}
+              >
+                <span>{overdueRemindersList.length} Overdue</span>
+              </span>
+            ) : (
+              <span
+                className={`${badgeBase} ${
+                  isHighContrast ? 'bg-zinc-800 text-yellow-300 border border-yellow-300/40' : 'bg-indigo-100 text-indigo-900'
+                }`}
+              >
+                {pendingReminders} Due
+              </span>
+            )}
           </div>
           <div className="min-w-0 w-full my-auto py-1">
-            <h3 className={`${titleBase} ${isHighContrast ? 'text-white' : 'text-slate-900'}`}>
+            <h3
+              className={`${titleBase} ${
+                hasOverdueReminders
+                  ? isHighContrast
+                    ? 'text-white'
+                    : 'text-red-950'
+                  : isHighContrast
+                  ? 'text-white'
+                  : 'text-slate-900'
+              }`}
+            >
               Reminders
             </h3>
-            <p className={`${subtitleBase} ${isHighContrast ? 'text-zinc-300' : 'text-slate-600'}`}>
-              {nextReminder ? `${nextReminder.title} · ${nextReminder.time}` : 'All caught up!'}
+            <p
+              className={`${subtitleBase} ${
+                hasOverdueReminders
+                  ? isHighContrast
+                    ? 'text-red-200'
+                    : 'text-red-900'
+                  : isHighContrast
+                  ? 'text-zinc-300'
+                  : 'text-slate-600'
+              }`}
+            >
+              {featuredReminder ? (
+                <>
+                  {featuredReminder.title} ·{' '}
+                  <span
+                    className={
+                      hasOverdueReminders
+                        ? isHighContrast
+                          ? 'text-yellow-300 font-black underline'
+                          : 'text-red-700 font-black'
+                        : ''
+                    }
+                  >
+                    {featuredReminder.time}
+                    {hasOverdueReminders ? ' (Past due)' : ''}
+                  </span>
+                </>
+              ) : (
+                'All caught up!'
+              )}
             </p>
           </div>
-          <div className={`${footerBase} ${isHighContrast ? 'text-yellow-300' : 'text-indigo-700'}`}>
-            <span>View all</span>
+          <div
+            className={`${footerBase} ${
+              hasOverdueReminders
+                ? isHighContrast
+                  ? 'text-yellow-300'
+                  : 'text-red-700'
+                : isHighContrast
+                ? 'text-yellow-300'
+                : 'text-indigo-700'
+            }`}
+          >
+            <span>{hasOverdueReminders ? 'Review overdue' : 'View all'}</span>
             <ChevronRight className={chevronBase} />
           </div>
         </button>
@@ -391,7 +482,11 @@ export const DashboardScreen: React.FC = () => {
         <button
           onClick={() => handleCardClick('medications')}
           className={`${cardBaseClass} ${
-            isHighContrast
+            hasOverdueMeds
+              ? isHighContrast
+                ? 'bg-red-950 border-2 border-red-400 ring-2 ring-red-400/40 text-white'
+                : 'bg-red-50 border-2 border-red-500 ring-2 ring-red-500/20 hover:border-red-600 shadow-sm text-slate-900'
+              : isHighContrast
               ? 'bg-black border-2 border-white hover:border-yellow-300 text-white'
               : 'bg-white border-slate-200 hover:border-purple-400 hover:shadow-sm text-slate-900'
           }`}
@@ -399,12 +494,26 @@ export const DashboardScreen: React.FC = () => {
           <div className="flex items-center justify-between gap-1.5 w-full shrink-0">
             <div
               className={`${iconBoxBase} ${
-                isHighContrast ? 'bg-zinc-900 text-purple-300 border border-purple-400/40' : 'bg-purple-100 text-purple-800'
+                hasOverdueMeds
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : isHighContrast
+                  ? 'bg-zinc-900 text-purple-300 border border-purple-400/40'
+                  : 'bg-purple-100 text-purple-800'
               }`}
             >
-              <Pill className={iconSvgBase} />
+              {hasOverdueMeds ? (
+                <AlertTriangle className={iconSvgBase} />
+              ) : (
+                <Pill className={iconSvgBase} />
+              )}
             </div>
-            {untakenMeds > 0 ? (
+            {hasOverdueMeds ? (
+              <span
+                className={`${badgeBase} bg-red-600 text-white shadow-xs animate-pulse`}
+              >
+                {overdueMedsList.length} Overdue
+              </span>
+            ) : untakenMeds > 0 ? (
               <span
                 className={`${badgeBase} ${
                   isHighContrast ? 'bg-zinc-800 text-purple-300 border border-purple-400/40' : 'bg-purple-100 text-purple-900'
@@ -424,15 +533,63 @@ export const DashboardScreen: React.FC = () => {
             )}
           </div>
           <div className="min-w-0 w-full my-auto py-1">
-            <h3 className={`${titleBase} ${isHighContrast ? 'text-white' : 'text-slate-900'}`}>
+            <h3
+              className={`${titleBase} ${
+                hasOverdueMeds
+                  ? isHighContrast
+                    ? 'text-white'
+                    : 'text-red-950'
+                  : isHighContrast
+                  ? 'text-white'
+                  : 'text-slate-900'
+              }`}
+            >
               Medications
             </h3>
-            <p className={`${subtitleBase} ${isHighContrast ? 'text-zinc-300' : 'text-slate-600'}`}>
-              {nextMed ? `${nextMed.name} · ${nextMed.timing}` : 'All pills taken today'}
+            <p
+              className={`${subtitleBase} ${
+                hasOverdueMeds
+                  ? isHighContrast
+                    ? 'text-red-200'
+                    : 'text-red-900'
+                  : isHighContrast
+                  ? 'text-zinc-300'
+                  : 'text-slate-600'
+              }`}
+            >
+              {featuredMed ? (
+                <>
+                  {featuredMed.name} ·{' '}
+                  <span
+                    className={
+                      hasOverdueMeds
+                        ? isHighContrast
+                          ? 'text-yellow-300 font-black underline'
+                          : 'text-red-700 font-black'
+                        : ''
+                    }
+                  >
+                    {featuredMed.timing}
+                    {hasOverdueMeds ? ' (Past due)' : ''}
+                  </span>
+                </>
+              ) : (
+                'All pills taken today'
+              )}
             </p>
           </div>
-          <div className={`${footerBase} ${isHighContrast ? 'text-yellow-300' : 'text-purple-700'}`}>
-            <span>Check pills</span>
+          <div
+            className={`${footerBase} ${
+              hasOverdueMeds
+                ? isHighContrast
+                  ? 'text-yellow-300'
+                  : 'text-red-700'
+                : isHighContrast
+                ? 'text-yellow-300'
+                : 'text-purple-700'
+            }`}
+          >
+            <span>{hasOverdueMeds ? 'Take overdue' : 'Check pills'}</span>
             <ChevronRight className={chevronBase} />
           </div>
         </button>

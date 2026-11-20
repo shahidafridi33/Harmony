@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, ReactNode } from 'react';
 import {
+  AC_MAX_TEMP,
+  AC_MIN_TEMP,
   ActiveScreen,
   ACControl,
   CameraDevice,
@@ -16,7 +18,11 @@ import {
   UserRole,
 } from '../types';
 import { soundFx } from '../utils/audio';
-import { parseElderlyVoiceCommand, VoiceActionResult } from '../utils/voiceParser';
+import {
+  parseElderlyVoiceCommand,
+  VoiceActionPayload,
+  VoiceActionResult,
+} from '../utils/voiceParser';
 import {
   dbService,
   StoredUserAccount,
@@ -407,12 +413,19 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     soundFx.speak(turnOn ? 'All lights have been turned on.' : 'All lights have been turned off.');
   };
 
-  // AC Handlers & Partitioned DB Sync
+  // AC Handlers & Partitioned DB Sync (strictly clamped to 60°F - 90°F)
   const updateAC = (updates: Partial<ACControl>) => {
     soundFx.playClick();
     const sid = activeSeniorIdRef.current;
     setAC(prev => {
-      const updated = { ...prev, ...updates };
+      const sanitizedUpdates: Partial<ACControl> = { ...updates };
+      if (typeof sanitizedUpdates.targetTemp === 'number') {
+        sanitizedUpdates.targetTemp = Math.min(
+          Math.max(Math.round(sanitizedUpdates.targetTemp), AC_MIN_TEMP),
+          AC_MAX_TEMP
+        );
+      }
+      const updated = { ...prev, ...sanitizedUpdates };
       dbService.saveAC(sid, updated);
       return updated;
     });
@@ -422,7 +435,7 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     soundFx.playClick();
     const sid = activeSeniorIdRef.current;
     setAC(prev => {
-      const nextTemp = Math.min(Math.max(prev.targetTemp + delta, 62), 84);
+      const nextTemp = Math.min(Math.max(prev.targetTemp + delta, AC_MIN_TEMP), AC_MAX_TEMP);
       const updated = { ...prev, targetTemp: nextTemp, power: true };
       dbService.saveAC(sid, updated);
       return updated;
@@ -710,7 +723,7 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     const sid = activeSeniorIdRef.current;
     const item: MedicationItem = {
       ...newMed,
-      id: `med_${Date.now()}`,
+      id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       takenToday: false,
     };
     setMedications(prev => {
@@ -966,14 +979,24 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
       medications,
       reminders,
       currentUser: monitoredSenior || currentUser,
+      role,
     });
 
-    if (result.actionPayload) {
-      const payload = result.actionPayload;
-
+    const applyPayload = (payload: VoiceActionPayload) => {
       if (payload.allLightsAction) {
-        setAllLights(payload.allLightsAction.turnOn);
-      } else if (payload.lightAction) {
+        if (typeof payload.allLightsAction.brightness === 'number') {
+          const bVal = Math.max(10, Math.min(100, Math.round(payload.allLightsAction.brightness)));
+          setLights(prev => {
+            const updated = prev.map(l => ({ ...l, isOn: true, brightness: bVal }));
+            dbService.saveLights(sid, updated);
+            return updated;
+          });
+        } else {
+          setAllLights(payload.allLightsAction.turnOn);
+        }
+      }
+
+      if (payload.lightAction) {
         const found = lights.find(l => l.roomKey === payload.lightAction?.roomKey);
         if (found) {
           setLights(prev => {
@@ -983,7 +1006,7 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
                     ...l,
                     isOn: payload.lightAction!.turnOn,
                     ...(payload.lightAction!.brightness !== undefined
-                      ? { brightness: payload.lightAction!.brightness }
+                      ? { brightness: Math.max(10, Math.min(100, Math.round(payload.lightAction!.brightness))) }
                       : {}),
                   }
                 : l
@@ -998,9 +1021,17 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
         setAC(prev => {
           const updated = {
             ...prev,
-            ...(payload.acAction?.targetTemp !== undefined ? { targetTemp: payload.acAction.targetTemp } : {}),
+            ...(payload.acAction?.targetTemp !== undefined
+              ? {
+                  targetTemp: Math.min(
+                    Math.max(Math.round(payload.acAction.targetTemp), AC_MIN_TEMP),
+                    AC_MAX_TEMP
+                  ),
+                }
+              : {}),
             ...(payload.acAction?.power !== undefined ? { power: payload.acAction.power } : {}),
             ...(payload.acAction?.fan !== undefined ? { fan: payload.acAction.fan } : {}),
+            ...(payload.acAction?.mode !== undefined ? { mode: payload.acAction.mode } : {}),
           };
           dbService.saveAC(sid, updated);
           return updated;
@@ -1019,11 +1050,62 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
         });
       }
 
-      if (payload.medicationAction && payload.medicationAction.medicationId) {
-        if (payload.medicationAction.markTaken === false) {
-          unmarkMedicationTaken(payload.medicationAction.medicationId);
-        } else {
-          markMedicationTaken(payload.medicationAction.medicationId);
+      if (payload.completeReminderAction) {
+        const target = reminders.find(r => r.id === payload.completeReminderAction?.reminderId);
+        if (target && !target.completed) {
+          toggleReminder(target.id);
+        }
+      }
+
+      if (payload.editReminderAction) {
+        editReminder(payload.editReminderAction.reminderId, payload.editReminderAction.updates);
+      }
+
+      if (payload.deleteReminderAction) {
+        deleteReminder(payload.deleteReminderAction.reminderId);
+      }
+
+      if (payload.addMedicationAction) {
+        addMedication({
+          name: payload.addMedicationAction.name,
+          dosage: payload.addMedicationAction.dosage || 'Prescribed dose',
+          timing: payload.addMedicationAction.timing || '08:00 AM (Morning)',
+          frequency: payload.addMedicationAction.frequency || 'Daily',
+          instructions: payload.addMedicationAction.instructions || 'Take with water',
+          pillColor: 'purple',
+          pillsRemaining: 30,
+        });
+      }
+
+      if (payload.deleteMedicationAction) {
+        deleteMedication(payload.deleteMedicationAction.medicationId);
+      }
+
+      if (payload.medicationAction) {
+        const ids =
+          payload.medicationAction.medicationIds && payload.medicationAction.medicationIds.length > 0
+            ? payload.medicationAction.medicationIds
+            : payload.medicationAction.medicationId
+            ? [payload.medicationAction.medicationId]
+            : [];
+        for (const medId of ids) {
+          if (payload.medicationAction.markTaken === false) {
+            unmarkMedicationTaken(medId);
+          } else {
+            markMedicationTaken(medId);
+          }
+        }
+      }
+
+      if (payload.accessibilityAction) {
+        if (payload.accessibilityAction.fontSize) {
+          handleSetFontSize(payload.accessibilityAction.fontSize);
+        }
+        if (payload.accessibilityAction.contrastMode) {
+          handleSetContrastMode(payload.accessibilityAction.contrastMode);
+        }
+        if (typeof payload.accessibilityAction.voiceSpeed === 'number') {
+          handleSetVoiceSpeed(payload.accessibilityAction.voiceSpeed);
         }
       }
 
@@ -1038,6 +1120,16 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (payload.openScreen) {
         setActiveScreen(payload.openScreen as ActiveScreen);
       }
+
+      if (Array.isArray(payload.extraPayloads)) {
+        for (const extra of payload.extraPayloads) {
+          applyPayload(extra);
+        }
+      }
+    };
+
+    if (result.actionPayload) {
+      applyPayload(result.actionPayload);
     }
 
     soundFx.speak(result.responseText, voiceSpeed);

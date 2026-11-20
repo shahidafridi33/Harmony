@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
+import { AC_MAX_TEMP, AC_MIN_TEMP } from '../types';
 import {
   Lightbulb,
   Wind,
@@ -373,8 +374,8 @@ export const AppliancesScreen: React.FC = () => {
                 {/* Large Minus Button (Wireframe Page 6: [-]) */}
                 <button
                   onClick={() => adjustACTemp(-1)}
-                  disabled={!ac.power}
-                  className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl font-black text-3xl flex items-center justify-center border-2 active:scale-90 transition-all disabled:opacity-40 cursor-pointer ${
+                  disabled={!ac.power || ac.targetTemp <= AC_MIN_TEMP}
+                  className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl font-black text-3xl flex items-center justify-center border-2 active:scale-90 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
                     isHighContrast
                       ? 'bg-zinc-900 text-white border-white hover:bg-zinc-800'
                       : 'bg-blue-50 hover:bg-blue-100 text-blue-900 border-blue-300 shadow-sm'
@@ -407,8 +408,8 @@ export const AppliancesScreen: React.FC = () => {
                 {/* Large Plus Button (Wireframe Page 6: [+]) */}
                 <button
                   onClick={() => adjustACTemp(1)}
-                  disabled={!ac.power}
-                  className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl font-black text-3xl flex items-center justify-center border-2 active:scale-90 transition-all disabled:opacity-40 cursor-pointer ${
+                  disabled={!ac.power || ac.targetTemp >= AC_MAX_TEMP}
+                  className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl font-black text-3xl flex items-center justify-center border-2 active:scale-90 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
                     isHighContrast
                       ? 'bg-zinc-900 text-white border-white hover:bg-zinc-800'
                       : 'bg-blue-50 hover:bg-blue-100 text-blue-900 border-blue-300 shadow-sm'
@@ -418,6 +419,18 @@ export const AppliancesScreen: React.FC = () => {
                   <Plus className="w-7 h-7 sm:w-8 sm:h-8" strokeWidth={3} />
                 </button>
               </div>
+              <p
+                className={`mt-3 text-xs font-bold ${
+                  isHighContrast ? 'text-zinc-300' : 'text-slate-600'
+                }`}
+              >
+                Temperature Limit: {AC_MIN_TEMP}°F – {AC_MAX_TEMP}°F
+                {ac.targetTemp <= AC_MIN_TEMP
+                  ? ' (Minimum reached)'
+                  : ac.targetTemp >= AC_MAX_TEMP
+                  ? ' (Maximum reached)'
+                  : ''}
+              </p>
             </div>
 
             {/* Wireframe Page 6: Fan Mode Buttons: "Fan [ On | auto | off ]" */}

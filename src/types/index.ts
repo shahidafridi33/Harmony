@@ -68,10 +68,13 @@ export interface LightItem {
   colorTemp: 'warm' | 'neutral' | 'daylight';
 }
 
+export const AC_MIN_TEMP = 60;
+export const AC_MAX_TEMP = 90;
+
 export interface ACControl {
   power: boolean;
   currentTemp: number; // e.g. 70
-  targetTemp: number; // e.g. 72
+  targetTemp: number; // e.g. 72 (60°F - 90°F)
   fan: 'on' | 'auto' | 'off';
   mode: 'cool' | 'heat' | 'eco';
   room: string;

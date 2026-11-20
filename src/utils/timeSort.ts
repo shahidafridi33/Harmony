@@ -139,3 +139,61 @@ export function sortMedicationsByTime(medications: MedicationItem[]): Medication
     return timeA - timeB;
   });
 }
+
+/**
+ * Returns minutes elapsed since local midnight (0..1439) using the device's local clock.
+ */
+export function getLocalNowMinutes(now: Date = new Date()): number {
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+/**
+ * Formats the device's local time using the phone/computer's local timezone and locale.
+ */
+export function formatDeviceLocalTime(now: Date = new Date()): string {
+  return now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * Formats the device's local date using the phone/computer's local timezone and locale.
+ */
+export function formatDeviceLocalDate(now: Date = new Date()): string {
+  return now.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+/**
+ * Returns true when an uncompleted reminder has crossed its scheduled local time on the device.
+ */
+export function isReminderOverdue(reminder: ReminderItem, now: Date = new Date()): boolean {
+  if (reminder.completed) return false;
+  if (reminder.carriedOver) return true;
+
+  const label = (reminder.dateLabel || '').toLowerCase();
+  if (label.includes('tomorrow') || label.includes('next week') || label.includes('weekly')) {
+    return false;
+  }
+
+  const scheduledMinutes = parseTimeToMinutes(reminder.time);
+  if (scheduledMinutes >= 9999) return false;
+
+  return getLocalNowMinutes(now) > scheduledMinutes;
+}
+
+/**
+ * Returns true when an untaken medication has crossed its scheduled local time on the device.
+ */
+export function isMedicationOverdue(medication: MedicationItem, now: Date = new Date()): boolean {
+  if (medication.takenToday) return false;
+  if ((medication.frequency || '').toLowerCase().includes('as needed')) return false;
+
+  const scheduledMinutes = parseTimeToMinutes(medication.timing);
+  if (scheduledMinutes >= 9999) return false;
+
+  return getLocalNowMinutes(now) > scheduledMinutes;
+}
+

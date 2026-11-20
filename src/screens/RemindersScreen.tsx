@@ -18,6 +18,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { ReminderItem } from '../types';
+import { useDeviceLocalClock } from '../hooks/useDeviceLocalClock';
+import { isReminderOverdue } from '../utils/timeSort';
 
 export const RemindersScreen: React.FC = () => {
   const {
@@ -32,6 +34,7 @@ export const RemindersScreen: React.FC = () => {
     contrastMode,
   } = useSmartHome();
 
+  const currentTime = useDeviceLocalClock(5000);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -226,7 +229,9 @@ export const RemindersScreen: React.FC = () => {
                 </button>
               </div>
             ) : (
-              reminders.map((rem, idx) => (
+              reminders.map((rem, idx) => {
+                const isOverdue = isReminderOverdue(rem, currentTime);
+                return (
                 <div
                   key={rem.id}
                   className={`p-4 sm:p-5 rounded-3xl border transition-all ${
@@ -234,6 +239,10 @@ export const RemindersScreen: React.FC = () => {
                       ? isHighContrast
                         ? 'bg-zinc-950 border-2 border-emerald-400 text-white opacity-85'
                         : 'bg-emerald-50/70 border-emerald-300 shadow-sm'
+                      : isOverdue
+                      ? isHighContrast
+                        ? 'bg-red-950 border-2 border-red-400 text-white'
+                        : 'bg-red-50/60 border-2 border-red-400 shadow-sm'
                       : isHighContrast
                       ? 'bg-black border-2 border-white text-white'
                       : 'bg-white border-slate-200 shadow-sm'
@@ -241,13 +250,15 @@ export const RemindersScreen: React.FC = () => {
                 >
                   {/* Card Header: Icon, Task #, Schedule Badge, Title, and Edit/Remove Buttons */}
                   <div className={`flex items-center justify-between gap-3 mb-3 pb-3 border-b ${
-                    isHighContrast ? 'border-zinc-800' : 'border-slate-200'
+                    isHighContrast ? 'border-zinc-800' : isOverdue ? 'border-red-200' : 'border-slate-200'
                   }`}>
                     <div className="flex items-center gap-3 min-w-0">
                       <div
                         className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 ${
                           rem.completed
                             ? 'bg-emerald-600 text-white shadow-sm'
+                            : isOverdue
+                            ? 'bg-red-600 text-white shadow-sm'
                             : isHighContrast
                             ? 'bg-yellow-400 text-black font-black'
                             : 'bg-blue-100 text-blue-900'
@@ -258,10 +269,18 @@ export const RemindersScreen: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap mb-1">
                           <span className={`text-[11px] font-black uppercase tracking-wider ${
-                            isHighContrast ? 'text-yellow-300' : 'text-blue-700'
+                            isOverdue
+                              ? isHighContrast ? 'text-red-300' : 'text-red-700'
+                              : isHighContrast ? 'text-yellow-300' : 'text-blue-700'
                           }`}>
                             Task #{idx + 1}
                           </span>
+
+                          {isOverdue && (
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0 bg-red-600 text-white animate-pulse">
+                              <AlertCircle className="w-2.5 h-2.5" /> Overdue
+                            </span>
+                          )}
 
                           {/* Schedule Type Badges */}
                           {rem.scheduleType === 'daily' ? (
@@ -351,24 +370,34 @@ export const RemindersScreen: React.FC = () => {
                     {/* Scheduled Time Tile */}
                     <div
                       className={`p-3 rounded-2xl border flex items-center gap-3 ${
-                        isHighContrast
+                        isOverdue
+                          ? isHighContrast
+                            ? 'bg-red-900/70 border-red-400 text-white'
+                            : 'bg-red-100/80 border-red-300 text-red-950'
+                          : isHighContrast
                           ? 'bg-zinc-900 border-zinc-700 text-white'
                           : 'bg-slate-50 border-slate-200 text-slate-900'
                       }`}
                     >
                       <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        isHighContrast ? 'bg-zinc-800 text-yellow-300' : 'bg-blue-100 text-blue-800'
+                        isOverdue
+                          ? 'bg-red-600 text-white'
+                          : isHighContrast ? 'bg-zinc-800 text-yellow-300' : 'bg-blue-100 text-blue-800'
                       }`}>
                         <Clock className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
                         <span className={`block text-[10px] font-bold uppercase tracking-wider ${
-                          isHighContrast ? 'text-zinc-300' : 'text-slate-700'
+                          isOverdue
+                            ? isHighContrast ? 'text-yellow-300' : 'text-red-700'
+                            : isHighContrast ? 'text-zinc-300' : 'text-slate-700'
                         }`}>
-                          Scheduled Time
+                          {isOverdue ? 'Scheduled Time · Past Due' : 'Scheduled Time'}
                         </span>
                         <span className={`block text-xs sm:text-sm font-black truncate ${
-                          isHighContrast ? 'text-white' : 'text-slate-900'
+                          isOverdue
+                            ? isHighContrast ? 'text-white' : 'text-red-900'
+                            : isHighContrast ? 'text-white' : 'text-slate-900'
                         }`}>
                           {rem.time}
                         </span>
@@ -457,7 +486,8 @@ export const RemindersScreen: React.FC = () => {
                     </button>
                   )}
                 </div>
-              ))
+                );
+              })
             )}
           </div>
 

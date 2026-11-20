@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
+import { useDeviceLocalClock } from '../hooks/useDeviceLocalClock';
 import {
   Video,
   Mic,
@@ -16,6 +17,7 @@ export const CameraScreen: React.FC = () => {
   const [selectedCamId, setSelectedCamId] = useState(cameras[0].id);
   const [isIntercomActive, setIsIntercomActive] = useState(false);
   const [privacyMode, setPrivacyMode] = useState(false);
+  const currentTime = useDeviceLocalClock(1000);
 
   const activeCam = cameras.find(c => c.id === selectedCamId) || cameras[0];
   const isHighContrast = contrastMode === 'high-contrast';
@@ -88,8 +90,8 @@ export const CameraScreen: React.FC = () => {
                   <Radio className="w-3.5 h-3.5 text-red-500 animate-ping" />
                   LIVE · {activeCam.name}
                 </span>
-                <span className="bg-black/60 px-2.5 py-1 rounded-full backdrop-blur-sm">
-                  {new Date().toLocaleTimeString()}
+                <span className="bg-black/60 px-2.5 py-1 rounded-full backdrop-blur-sm tabular-nums">
+                  {currentTime.toLocaleTimeString()}
                 </span>
               </div>
 

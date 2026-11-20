@@ -16,8 +16,13 @@ import {
 import { useSmartHome } from '../context/SmartHomeContext';
 import { soundFx } from '../utils/audio';
 import { getAdaptiveWeather } from '../utils/weather';
-import { parseElderlyVoiceCommand, parseNavigationIntent } from '../utils/voiceParser';
-import { ActiveScreen } from '../types';
+import {
+  parseElderlyVoiceCommand,
+  parseNavigationIntent,
+  VoiceActionPayload,
+} from '../utils/voiceParser';
+import { AC_MAX_TEMP, AC_MIN_TEMP, ActiveScreen } from '../types';
+import { formatDeviceLocalDate, formatDeviceLocalTime } from '../utils/timeSort';
 
 const VALID_SCREENS: ReadonlySet<string> = new Set([
   'dashboard',
@@ -38,7 +43,10 @@ export const VoiceAssistantModal: React.FC = () => {
     setActiveScreen,
     role,
     contrastMode,
+    setContrastMode,
+    setFontSize,
     voiceSpeed,
+    setVoiceSpeed,
     currentUser,
     lights,
     ac,
@@ -46,8 +54,10 @@ export const VoiceAssistantModal: React.FC = () => {
     reminders,
     addReminder,
     editReminder,
+    deleteReminder,
     toggleReminder,
     addMedication,
+    deleteMedication,
     unmarkMedicationTaken,
     markMedicationTaken,
     toggleLight,
@@ -424,71 +434,206 @@ export const VoiceAssistantModal: React.FC = () => {
         return;
       }
 
-      // Helper to execute a local parsed payload immediately
-      const executeLocalResult = (localResult: ReturnType<typeof parseElderlyVoiceCommand>) => {
-        if (localResult.actionPayload) {
-          const p = localResult.actionPayload;
-          if (p.addMedicationAction) {
-            addMedication({
-              name: p.addMedicationAction.name,
-              dosage: p.addMedicationAction.dosage || 'Prescribed dose',
-              timing: p.addMedicationAction.timing || '08:00 AM (Morning)',
-              frequency: p.addMedicationAction.frequency || 'Daily',
-              instructions: p.addMedicationAction.instructions || 'Take with water',
-              pillColor: 'purple',
-              pillsRemaining: 30,
+      // Helper to apply a single structured local action payload (independent checks so multi-action payloads all execute!)
+      const applyLocalPayload = (
+        p: VoiceActionPayload,
+        intent: ReturnType<typeof parseElderlyVoiceCommand>['intent']
+      ) => {
+        if (p.addMedicationAction) {
+          addMedication({
+            name: p.addMedicationAction.name,
+            dosage: p.addMedicationAction.dosage || 'Prescribed dose',
+            timing: p.addMedicationAction.timing || '08:00 AM (Morning)',
+            frequency: p.addMedicationAction.frequency || 'Daily',
+            instructions: p.addMedicationAction.instructions || 'Take with water',
+            pillColor: 'purple',
+            pillsRemaining: 30,
+          });
+        }
+
+        if (p.deleteMedicationAction) {
+          deleteMedication(p.deleteMedicationAction.medicationId);
+        }
+
+        if (p.reminderAction) {
+          const isDaily =
+            /\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|recurring|repeat|repeating)\b/i.test(
+              cleaned
+            ) || p.reminderAction.scheduleType === 'daily';
+          const schedType: 'today' | 'daily' = isDaily ? 'daily' : 'today';
+          const title = p.reminderAction.title;
+          const time = p.reminderAction.time;
+
+          // Match Web AI behavior: if upgrading an existing today reminder to daily, edit it in place
+          const existingToday = reminders.find(
+            (r) =>
+              !r.completed &&
+              (r.title.toLowerCase() === title.toLowerCase() ||
+                (title.length >= 4 && r.title.toLowerCase().includes(title.toLowerCase())) ||
+                r.time === time)
+          );
+
+          if (existingToday && schedType === 'daily') {
+            editReminder(existingToday.id, {
+              scheduleType: 'daily',
+              dateLabel: 'Daily',
             });
-          } else if (p.reminderAction) {
-            const isDaily =
-              /\b(?:everyday|every\s*day|daily|each\s*day|every\s*morning|every\s*night|every\s*evening|every\s*afternoon|recurring|repeat|repeating)\b/i.test(cleaned) ||
-              p.reminderAction.scheduleType === 'daily';
-            const schedType = isDaily ? 'daily' : 'today';
+          } else {
             addReminder({
-              title: p.reminderAction.title,
-              time: p.reminderAction.time,
+              title,
+              time,
               scheduleType: schedType,
               dateLabel: schedType === 'daily' ? 'Daily' : 'Today',
               category: 'general',
               priority: 'normal',
             });
           }
-          if (p.allLightsAction) {
-            setAllLights(p.allLightsAction.turnOn);
-          } else if (p.lightAction) {
-            const light = lights.find((l) => l.roomKey === p.lightAction?.roomKey);
-            if (light) {
-              if (typeof p.lightAction.brightness === 'number') {
-                setLightBrightness(light.id, p.lightAction.brightness);
-              } else if (light.isOn !== p.lightAction.turnOn) {
-                toggleLight(light.id);
-              }
-            }
-          } else if (p.acAction) {
-            updateAC(p.acAction);
-          } else if (p.medicationAction && p.medicationAction.medicationId) {
-            if (p.medicationAction.markTaken === false) {
-              unmarkMedicationTaken(p.medicationAction.medicationId);
-            } else {
-              markMedicationTaken(p.medicationAction.medicationId);
-            }
-          } else if (p.advanceDay) {
-            transitionToNextDay({ isSimulated: false });
-          }
-          if (p.openScreen) {
-            const isExplicitNav =
-              localResult.intent === 'navigation' || localResult.intent === 'camera';
-            navigateToScreen(p.openScreen, isExplicitNav);
+        }
+
+        if (p.completeReminderAction) {
+          const targetRem = reminders.find((r) => r.id === p.completeReminderAction?.reminderId);
+          if (targetRem && !targetRem.completed) {
+            toggleReminder(targetRem.id);
           }
         }
-        awaitingClarificationRef.current = false;
+
+        if (p.editReminderAction) {
+          editReminder(p.editReminderAction.reminderId, p.editReminderAction.updates);
+        }
+
+        if (p.deleteReminderAction) {
+          deleteReminder(p.deleteReminderAction.reminderId);
+        }
+
+        if (p.allLightsAction) {
+          if (typeof p.allLightsAction.brightness === 'number') {
+            const bVal = Math.max(10, Math.min(100, Math.round(p.allLightsAction.brightness)));
+            for (const l of lights) {
+              setLightBrightness(l.id, bVal);
+            }
+          } else {
+            setAllLights(p.allLightsAction.turnOn);
+          }
+        }
+
+        if (p.lightAction) {
+          const light = lights.find((l) => l.roomKey === p.lightAction?.roomKey);
+          if (light) {
+            if (typeof p.lightAction.brightness === 'number') {
+              setLightBrightness(
+                light.id,
+                Math.max(10, Math.min(100, Math.round(p.lightAction.brightness)))
+              );
+            } else if (light.isOn !== p.lightAction.turnOn) {
+              toggleLight(light.id);
+            }
+          }
+        }
+
+        if (p.acAction) {
+          const safeAcUpdates = { ...p.acAction };
+          if (typeof safeAcUpdates.targetTemp === 'number') {
+            safeAcUpdates.targetTemp = Math.min(
+              Math.max(Math.round(safeAcUpdates.targetTemp), AC_MIN_TEMP),
+              AC_MAX_TEMP
+            );
+          }
+          updateAC(safeAcUpdates);
+        }
+
+        if (p.medicationAction) {
+          const ids =
+            p.medicationAction.medicationIds && p.medicationAction.medicationIds.length > 0
+              ? p.medicationAction.medicationIds
+              : p.medicationAction.medicationId
+              ? [p.medicationAction.medicationId]
+              : [];
+
+          for (const medId of ids) {
+            if (p.medicationAction.markTaken === false) {
+              unmarkMedicationTaken(medId);
+            } else {
+              markMedicationTaken(medId);
+            }
+          }
+        }
+
+        if (p.accessibilityAction) {
+          if (p.accessibilityAction.fontSize) {
+            setFontSize(p.accessibilityAction.fontSize);
+          }
+          if (p.accessibilityAction.contrastMode) {
+            setContrastMode(p.accessibilityAction.contrastMode);
+          }
+          if (typeof p.accessibilityAction.voiceSpeed === 'number') {
+            setVoiceSpeed(p.accessibilityAction.voiceSpeed);
+          }
+        }
+
+        if (p.emergencyTrigger) {
+          triggerEmergencyAlert('voice_emergency');
+        }
+
+        if (p.advanceDay) {
+          transitionToNextDay({ isSimulated: false });
+        }
+
+        if (p.openScreen) {
+          const isExplicitNav = intent === 'navigation' || intent === 'camera';
+          navigateToScreen(p.openScreen, isExplicitNav);
+        }
+
+        if (Array.isArray(p.extraPayloads)) {
+          for (const extra of p.extraPayloads) {
+            applyLocalPayload(extra, intent);
+          }
+        }
+      };
+
+      // Helper to execute a local parsed payload immediately
+      const executeLocalResult = (localResult: ReturnType<typeof parseElderlyVoiceCommand>) => {
+        if (localResult.actionPayload) {
+          applyLocalPayload(localResult.actionPayload, localResult.intent);
+        }
+        awaitingClarificationRef.current = Boolean(localResult.clarificationNeeded);
         setConversationHistory((prev) => [
           ...prev,
           { role: 'user', text: cleaned },
           { role: 'model', text: localResult.responseText },
         ]);
         setLastResponse(localResult.responseText);
-        soundFx.speak(localResult.responseText, voiceSpeed);
+        const nextSpeechSpeed =
+          localResult.actionPayload?.accessibilityAction?.voiceSpeed ?? voiceSpeed;
+        soundFx.speak(localResult.responseText, nextSpeechSpeed);
       };
+
+      const parserContext = {
+        lights,
+        ac,
+        medications,
+        reminders,
+        currentUser,
+        role,
+        conversationHistory: historyRef.current,
+      };
+
+      const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(
+        /\/+$/,
+        ''
+      );
+      const isOfflineNativeApk =
+        !apiBase &&
+        Boolean(
+          (window as any).HarmonyNativeVoice ||
+            (window as any).Capacitor?.isNativePlatform?.()
+        );
+
+      // On Android APK without a configured remote API server, execute immediately on-device (<2ms) with full action parity
+      if (isOfflineNativeApk) {
+        const localNative = parseElderlyVoiceCommand(cleaned, parserContext);
+        executeLocalResult(localNative);
+        return;
+      }
 
       // 1.5 Instant client-side fast-path (<5ms) for deterministic single-intent smart-home/time/weather/med-status commands
       const isSimpleSingleIntent =
@@ -498,22 +643,29 @@ export const VoiceAssistantModal: React.FC = () => {
 
       if (isSimpleSingleIntent) {
         const isInstantGreeting =
-          /^(?:hi|hello|hey|good morning|good afternoon|good evening|good night|thanks|thank you)(?:\s+harmony)?[.!?]*$/i.test(lower);
+          /^(?:hi|hello|hey|good morning|good afternoon|good evening|good night|thanks|thank you)(?:\s+harmony)?[.!?]*$/i.test(
+            lower
+          );
         const isInstantTimeOrWeather =
-          /\b(?:what(?:'s| is) the time|what time is it|current time|what day is it|today'?s date|what(?:'s| is) the weather|weather outside|how(?:'s| is) the weather)\b/i.test(lower);
+          /\b(?:what(?:'s| is) the time|what time is it|current time|what day is it|today'?s date|what(?:'s| is) the weather|weather outside|how(?:'s| is) the weather)\b/i.test(
+            lower
+          );
         const isInstantDeviceControl =
-          /\b(?:turn (?:on|off)|switch (?:on|off)|dim|brighten|brightness|set (?:the )?(?:ac|air conditioner|thermostat|temperature|temp|fan)|make it (?:cooler|warmer|colder|hotter)|cool mode|heat mode|eco mode)\b/i.test(lower);
+          /\b(?:turn\s+(?:on|off|up|down)|turn\s+[\w\s]{1,25}\s+(?:on|off|up|down)|switch\s+(?:on|off)|switch\s+[\w\s]{1,25}\s+(?:on|off)|dim|brighten|brightness|set\s+(?:the\s+)?(?:ac|a\/c|air\s*condition(?:er|ing)?|thermostat|temperature|temp|fan|all\s+lights)|make\s+it\s+(?:cooler|warmer|colder|hotter|\d{2})|cool\s+mode|heat\s+mode|heating\s+mode|eco\s+mode|lights?\s+(?:on|off|out)|(?:ac|a\/c|fan)\s+(?:on|off|auto))\b/i.test(
+            lower
+          );
         const isInstantMedStatus =
-          /^(?:did i take|have i taken|what are my|check my)\s+(?:my\s+)?(?:morning\s+|afternoon\s+|evening\s+)?(?:pills?|meds?|medications?|medicine)\??$/i.test(lower);
+          /^(?:did i take|have i taken|what are my|check my)\s+(?:my\s+)?(?:morning\s+|afternoon\s+|evening\s+)?(?:pills?|meds?|medications?|medicine)\??$/i.test(
+            lower
+          );
 
-        if (isInstantGreeting || isInstantTimeOrWeather || isInstantDeviceControl || isInstantMedStatus) {
-          const localFast = parseElderlyVoiceCommand(cleaned, {
-            lights,
-            ac,
-            medications,
-            reminders,
-            currentUser,
-          });
+        if (
+          isInstantGreeting ||
+          isInstantTimeOrWeather ||
+          isInstantDeviceControl ||
+          isInstantMedStatus
+        ) {
+          const localFast = parseElderlyVoiceCommand(cleaned, parserContext);
           if (localFast.intent !== 'unknown') {
             executeLocalResult(localFast);
             return;
@@ -536,13 +688,8 @@ export const VoiceAssistantModal: React.FC = () => {
       const weather = getAdaptiveWeather();
       const homeContext = {
         userName: currentUser?.name || 'there',
-        currentTime: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
-        currentDate: new Date().toLocaleDateString('en-US', {
-          weekday: 'long',
-          month: 'long',
-          day: 'numeric',
-          year: 'numeric',
-        }),
+        currentTime: formatDeviceLocalTime(),
+        currentDate: formatDeviceLocalDate(),
         weather: `${weather.temperature}°F, ${weather.condition}`,
         indoorTemp: ac?.targetTemp || 72,
         ac: {
@@ -588,8 +735,6 @@ export const VoiceAssistantModal: React.FC = () => {
         awaitingClarificationRef.current ||
         actionIntentRegex.test(cleaned) ||
         Boolean(lastTurn && lastTurn.role === 'model' && lastTurn.text.includes('?'));
-
-      const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/+$/, '');
 
       if (!needsStructuredActions) {
         // Ultra-fast SSE streaming for pure general Q&A
@@ -653,13 +798,7 @@ export const VoiceAssistantModal: React.FC = () => {
             window.clearTimeout(timeoutId);
             if (abortControllerRef.current !== controller) return;
             console.warn('Stream error, using local fallback:', err);
-            const localResult = parseElderlyVoiceCommand(cleaned, {
-              lights,
-              ac,
-              medications,
-              reminders,
-              currentUser,
-            });
+            const localResult = parseElderlyVoiceCommand(cleaned, parserContext);
             executeLocalResult(localResult);
           })
           .finally(() => {
@@ -928,7 +1067,11 @@ export const VoiceAssistantModal: React.FC = () => {
               action.type === 'set_ac_temp' &&
               typeof action.targetTemp === 'number'
             ) {
-              updateAC({ targetTemp: action.targetTemp, power: true });
+              const clampedTemp = Math.min(
+                Math.max(Math.round(action.targetTemp), AC_MIN_TEMP),
+                AC_MAX_TEMP
+              );
+              updateAC({ targetTemp: clampedTemp, power: true });
             }
           }
 
@@ -1026,13 +1169,7 @@ export const VoiceAssistantModal: React.FC = () => {
           // If superseded by a newer request or modal closed, do nothing
           if (abortControllerRef.current !== controller) return;
           console.warn('AI chat error, using local fallback:', err);
-          const localResult = parseElderlyVoiceCommand(cleaned, {
-            lights,
-            ac,
-            medications,
-            reminders,
-            currentUser,
-          });
+          const localResult = parseElderlyVoiceCommand(cleaned, parserContext);
           executeLocalResult(localResult);
         })
         .finally(() => {
@@ -1045,6 +1182,9 @@ export const VoiceAssistantModal: React.FC = () => {
     },
     [
       voiceSpeed,
+      setVoiceSpeed,
+      setContrastMode,
+      setFontSize,
       handleClose,
       navigateToScreen,
       role,
@@ -1055,8 +1195,10 @@ export const VoiceAssistantModal: React.FC = () => {
       reminders,
       addReminder,
       editReminder,
+      deleteReminder,
       toggleReminder,
       addMedication,
+      deleteMedication,
       unmarkMedicationTaken,
       markMedicationTaken,
       toggleLight,
