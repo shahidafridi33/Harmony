@@ -50,7 +50,11 @@ interface SmartHomeContextType {
   role: UserRole;
   isAuthenticated: boolean;
   loginWithCredentials: (loginId: string, passwordAttempt: string, targetPortal: UserRole) => { success: boolean; error?: string };
-  registerNewAccount: (account: Omit<StoredUserAccount, 'id'>) => { success: boolean; error?: string };
+  registerNewAccount: (
+    account: Omit<StoredUserAccount, 'id'>,
+    options?: { autoLogin?: boolean }
+  ) => { success: boolean; user?: UserProfile; error?: string };
+  completeSignIn: (user: UserProfile) => void;
   logout: () => void;
   updateProfile: (updates: Partial<UserProfile>) => void;
 
@@ -293,8 +297,18 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   }, [fontSize]);
 
+  // Synchronize contrast mode to root document for consistent overscroll & modal theming
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-contrast', contrastMode);
+    }
+  }, [contrastMode]);
+
   const handleSetContrastMode = (mode: ContrastMode) => {
     setContrastMode(mode);
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-contrast', mode);
+    }
     updateProfile({ contrastMode: mode });
   };
 
@@ -339,29 +353,43 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const registerNewAccount = (
-    account: Omit<StoredUserAccount, 'id'>
-  ): { success: boolean; error?: string } => {
-    const result = dbService.registerUser(account);
-    if (!result.success || !result.user) {
-      return { success: false, error: result.error || 'Registration failed.' };
-    }
-
+  const completeSignIn = (user: UserProfile) => {
     soundFx.playSuccessChime();
-    setCurrentUser(result.user);
-    setContrastMode(result.user.contrastMode);
-    setFontSize(result.user.preferredFontSize);
-    setVoiceSpeed(result.user.voiceSpeed);
-    loadHomeStateForSenior(result.user.seniorId);
+    dbService.setSession(user);
+    setCurrentUser(user);
+    setContrastMode(user.contrastMode);
+    setFontSize(user.preferredFontSize);
+    setVoiceSpeed(user.voiceSpeed);
+    loadHomeStateForSenior(user.seniorId);
+    setUserVersion(v => v + 1);
     setIsAuthenticated(true);
 
-    if (result.user.role === 'caregiver') {
+    if (user.role === 'caregiver') {
       setActiveScreen('caregiver_overview');
     } else {
       setActiveScreen('dashboard');
     }
+  };
 
-    return { success: true };
+  const registerNewAccount = (
+    account: Omit<StoredUserAccount, 'id'>,
+    options?: { autoLogin?: boolean }
+  ): { success: boolean; user?: UserProfile; error?: string } => {
+    const autoLogin = options?.autoLogin !== false;
+    const result = dbService.registerUser(account, { setSession: autoLogin });
+    if (!result.success || !result.user) {
+      return { success: false, error: result.error || 'Registration failed.' };
+    }
+
+    setUserVersion(v => v + 1);
+
+    if (autoLogin) {
+      completeSignIn(result.user);
+    } else {
+      soundFx.playSuccessChime();
+    }
+
+    return { success: true, user: result.user };
   };
 
   const logout = () => {
@@ -1147,6 +1175,7 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
         isAuthenticated,
         loginWithCredentials,
         registerNewAccount,
+        completeSignIn,
         logout,
         updateProfile,
         activeScreen,
@@ -1205,11 +1234,12 @@ export const SmartHomeProvider: React.FC<{ children: ReactNode }> = ({ children 
     >
       <div
         data-font-size={fontSize}
-        className={`min-h-screen transition-colors duration-150 ${
+        data-contrast={contrastMode}
+        className={`min-h-screen transition-colors duration-200 ${
           contrastMode === 'high-contrast'
             ? 'theme-high-contrast bg-black text-white'
             : contrastMode === 'soft-warm'
-            ? 'bg-amber-50/50 text-slate-900'
+            ? 'theme-soft-warm bg-[#F5ECDE] text-[#2F2419]'
             : 'bg-slate-100 text-slate-900'
         }`}
       >

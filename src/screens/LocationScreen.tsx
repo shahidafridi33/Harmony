@@ -37,7 +37,7 @@ export const LocationScreen: React.FC = () => {
   const isHighContrast = contrastMode === 'high-contrast';
 
   return (
-    <div className="pb-28 pt-4 px-4 sm:px-6 max-w-xl mx-auto">
+    <div className="pb-28 pt-4 px-4 sm:px-6 lg:px-8 max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto">
       {/* Header (Home button is persistent in navbar) */}
       <div className="flex items-center justify-between mb-6">
         <div>

@@ -33,7 +33,7 @@ export const AppliancesScreen: React.FC = () => {
   const isSoftWarm = contrastMode === 'soft-warm';
 
   return (
-    <div className="pb-28 pt-4 px-3 sm:px-6 max-w-xl mx-auto">
+    <div className="pb-28 pt-4 px-3 sm:px-6 lg:px-8 max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto">
       {/* Header - Clean & focused (Home navigation is persistent in navbar) */}
       <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 mb-5">
         <div>
@@ -176,7 +176,7 @@ export const AppliancesScreen: React.FC = () => {
           </div>
 
           {/* Room Switches List (Bedroom, Bathroom, Corridor, Kitchen, Living - from Wireframe Page 5) */}
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
             {lights.map(light => {
               // Fully dynamic text color for light name depending on contrast mode
               const dynamicNameColor = isHighContrast

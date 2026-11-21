@@ -58,7 +58,7 @@ export const EmergencyScreen: React.FC = () => {
   const isHighContrast = contrastMode === 'high-contrast';
 
   return (
-    <div className="pb-32 pt-3 px-3 sm:px-6 max-w-xl mx-auto">
+    <div className="pb-32 pt-3 px-3 sm:px-6 lg:px-8 max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto">
       {/* Header with Undo button and "Emergency" Title */}
       <div className="flex items-center justify-between gap-2 mb-4">
         {/* Prominent Undo Button instead of redundant Back arrow */}
@@ -204,12 +204,13 @@ export const EmergencyScreen: React.FC = () => {
       </div>
 
       {/* Emergency Contact List */}
-      <div className="space-y-3 mb-6">
-        <h3 className={`text-xs font-black uppercase tracking-wider mb-2 ${
+      <div className="mb-6">
+        <h3 className={`text-xs font-black uppercase tracking-wider mb-3 ${
           isHighContrast ? 'text-yellow-300' : 'text-slate-800'
         }`}>
           Emergency Contacts ({emergencyContacts.length})
         </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {emergencyContacts.map(contact => (
           <div
             key={contact.id}
@@ -261,6 +262,7 @@ export const EmergencyScreen: React.FC = () => {
             </div>
           </div>
         ))}
+        </div>
       </div>
 
       {/* Add Contact Modal - Dynamic & High Contrast */}

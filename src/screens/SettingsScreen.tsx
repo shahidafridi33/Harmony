@@ -67,7 +67,7 @@ export const SettingsScreen: React.FC = () => {
   const isHighContrast = contrastMode === 'high-contrast';
 
   return (
-    <div className="pb-8 pt-4 px-4 sm:px-6 max-w-xl mx-auto">
+    <div className="pb-10 pt-4 px-4 sm:px-6 lg:px-8 max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto">
       {/* Header (Home button is persistent in navbar) */}
       <div className="flex items-center justify-between mb-6">
         <div>
@@ -164,7 +164,7 @@ export const SettingsScreen: React.FC = () => {
       </div>
 
       {/* Wireframe Page 9: Settings Options (Contrast, Text, Voice, Logout, Pendant at bottom) */}
-      <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         {/* 1. Contrast Setting */}
         <div
           className={`p-5 rounded-2xl border ${
@@ -182,9 +182,9 @@ export const SettingsScreen: React.FC = () => {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {[
-              { id: 'standard' as ContrastMode, label: 'Standard Mode', desc: 'Balanced soft colors' },
+              { id: 'standard' as ContrastMode, label: 'Standard Mode', desc: 'Balanced cool colors' },
               { id: 'high-contrast' as ContrastMode, label: 'High Contrast', desc: 'Stark black & white' },
-              { id: 'soft-warm' as ContrastMode, label: 'Soft Warm', desc: 'Gentle amber sepia' },
+              { id: 'soft-warm' as ContrastMode, label: 'Soft Warm', desc: 'Warm soft cream' },
             ].map(item => (
               <button
                 key={item.id}
@@ -196,6 +196,8 @@ export const SettingsScreen: React.FC = () => {
                   contrastMode === item.id
                     ? isHighContrast
                       ? 'bg-yellow-400 text-black border-2 border-white shadow-md font-black'
+                      : contrastMode === 'soft-warm'
+                      ? 'bg-amber-600 text-white border border-amber-700/30 shadow-md font-black'
                       : 'bg-blue-600 text-white shadow-md font-bold'
                     : isHighContrast
                     ? 'bg-zinc-800 text-white border border-zinc-700 hover:bg-zinc-700'
@@ -203,7 +205,19 @@ export const SettingsScreen: React.FC = () => {
                 }`}
               >
                 <span>{item.label}</span>
-                <span className={`text-[10px] mt-0.5 ${contrastMode === item.id ? 'text-blue-100' : isHighContrast ? 'text-zinc-300' : 'text-slate-700 font-bold'}`}>
+                <span
+                  className={`text-[10px] mt-0.5 ${
+                    contrastMode === item.id
+                      ? isHighContrast
+                        ? 'text-black/80 font-bold'
+                        : contrastMode === 'soft-warm'
+                        ? 'text-amber-100 font-semibold'
+                        : 'text-blue-100'
+                      : isHighContrast
+                      ? 'text-zinc-300'
+                      : 'text-slate-700 font-bold'
+                  }`}
+                >
                   {item.desc}
                 </span>
               </button>
@@ -406,7 +420,7 @@ export const SettingsScreen: React.FC = () => {
         </div>
 
         {/* Wireframe Page 9: "Logout" Button */}
-        <div className="pt-1">
+        <div className="pt-1 lg:col-span-2">
           <button
             onClick={() => {
               soundFx.playClick();

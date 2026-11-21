@@ -89,7 +89,7 @@ export const RemindersScreen: React.FC = () => {
   const isHighContrast = contrastMode === 'high-contrast';
 
   return (
-    <div className="pb-32 pt-3 px-3 sm:px-6 max-w-xl mx-auto">
+    <div className="pb-32 pt-3 px-3 sm:px-6 lg:px-8 max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto">
       {/* Header with Undo button and "Reminders" Title */}
       <div className="flex items-center justify-between gap-2 mb-3">
         {/* Prominent Undo Button instead of redundant Back arrow */}
@@ -203,10 +203,10 @@ export const RemindersScreen: React.FC = () => {
       </div>
 
           {/* Chronological Reminders List with Symmetrical, Even Details & Timings */}
-          <div className="space-y-4 mb-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6 items-start">
             {reminders.length === 0 ? (
               <div
-                className={`p-8 text-center border-2 border-dashed rounded-3xl ${
+                className={`md:col-span-2 p-8 text-center border-2 border-dashed rounded-3xl ${
                   isHighContrast
                     ? 'border-zinc-800 text-zinc-300'
                     : 'border-slate-300 text-slate-700 font-semibold'

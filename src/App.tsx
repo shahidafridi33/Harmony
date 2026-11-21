@@ -58,7 +58,9 @@ const MainAppContent: React.FC = () => {
   return (
     <div
       className={`${
-        isHomeDashboard ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+        isHomeDashboard
+          ? 'min-h-[100dvh] [@media(min-height:541px)]:h-[100dvh] [@media(min-height:541px)]:overflow-hidden'
+          : 'min-h-[100dvh]'
       } flex flex-col relative selection:bg-blue-500 selection:text-white`}
     >
       {/* Top Header */}
@@ -67,7 +69,9 @@ const MainAppContent: React.FC = () => {
       {/* Main Content Area */}
       <main
         className={`flex-1 w-full ${
-          isHomeDashboard ? 'min-h-0 flex flex-col overflow-hidden' : ''
+          isHomeDashboard
+            ? 'min-h-0 flex flex-col [@media(min-height:541px)]:overflow-hidden'
+            : ''
         }`}
       >
         {renderScreen()}

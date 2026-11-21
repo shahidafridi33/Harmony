@@ -96,6 +96,112 @@ html[data-font-size="extra-large"] .dashboard-grid {
   color: #ffffff;
 }
 
+/* Soft Warm mode — gentle, airy warm cream & ivory (lighter than deep sepia, clearly warmer than Standard) */
+html[data-contrast="soft-warm"],
+html[data-contrast="soft-warm"] body {
+  background-color: #F5ECDE;
+  color: #2F2419;
+}
+
+.theme-soft-warm {
+  background-color: #F5ECDE;
+  color: #2F2419;
+}
+
+/* Soft warm ivory card & bar surfaces replacing stark cool white */
+.theme-soft-warm .bg-white {
+  background-color: #FFFBF2;
+}
+.theme-soft-warm .bg-white\/95 {
+  background-color: rgba(255, 250, 240, 0.96);
+}
+.theme-soft-warm .bg-white\/90 {
+  background-color: rgba(255, 250, 240, 0.92);
+}
+.theme-soft-warm .bg-white\/80 {
+  background-color: rgba(255, 250, 240, 0.85);
+}
+
+/* Light warm linen secondary surfaces replacing cool slate/gray */
+.theme-soft-warm .bg-slate-50,
+.theme-soft-warm .bg-gray-50 {
+  background-color: #FAF3E7;
+}
+.theme-soft-warm .bg-slate-100,
+.theme-soft-warm .bg-gray-100 {
+  background-color: #F2E7D6;
+}
+.theme-soft-warm .bg-slate-200,
+.theme-soft-warm .bg-gray-200 {
+  background-color: #E8D9C2;
+}
+
+/* Softly warmed pastel accents while keeping red alerts & emerald status distinct */
+.theme-soft-warm .bg-blue-50 {
+  background-color: #F7EFE1;
+}
+.theme-soft-warm .bg-indigo-50 {
+  background-color: #F6ECE0;
+}
+.theme-soft-warm .bg-purple-50 {
+  background-color: #F7ECE3;
+}
+.theme-soft-warm .bg-amber-50 {
+  background-color: #FCF0D6;
+}
+
+/* Subtle warm sand borders replacing cool slate borders */
+.theme-soft-warm .border-slate-200,
+.theme-soft-warm .border-gray-200,
+.theme-soft-warm .border-blue-100,
+.theme-soft-warm .border-indigo-100 {
+  border-color: #E5D6BE;
+}
+.theme-soft-warm .border-slate-300,
+.theme-soft-warm .border-gray-300 {
+  border-color: #D7C3A5;
+}
+.theme-soft-warm .border-amber-200 {
+  border-color: #E5C48B;
+}
+
+/* Soft warm charcoal-brown ink replacing cool blue-slate text */
+.theme-soft-warm .text-slate-900,
+.theme-soft-warm .text-gray-900 {
+  color: #2F2419;
+}
+.theme-soft-warm .text-slate-800,
+.theme-soft-warm .text-gray-800 {
+  color: #443527;
+}
+.theme-soft-warm .text-slate-700,
+.theme-soft-warm .text-gray-700 {
+  color: #5E4B39;
+}
+.theme-soft-warm .text-slate-600,
+.theme-soft-warm .text-gray-600 {
+  color: #75604C;
+}
+.theme-soft-warm .text-slate-500,
+.theme-soft-warm .text-gray-500 {
+  color: #8C7660;
+}
+
+/* Light warm inputs, selects, and textareas */
+.theme-soft-warm input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+.theme-soft-warm select,
+.theme-soft-warm textarea {
+  background-color: #FFFCF7;
+  border-color: #DAC7AA;
+  color: #2F2419;
+}
+
+/* Hover warmth for neutral buttons */
+.theme-soft-warm .hover\:bg-slate-50:hover,
+.theme-soft-warm .hover\:bg-slate-100:hover {
+  background-color: #F4E9D7;
+}
+
 /* Custom pulse animations for SOS */
 @keyframes emergency-pulse {
   0%, 100% {

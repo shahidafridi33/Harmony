@@ -574,7 +574,8 @@ class SmartHomeDatabase {
   }
 
   registerUser(
-    account: Omit<StoredUserAccount, 'id'>
+    account: Omit<StoredUserAccount, 'id'>,
+    options?: { setSession?: boolean }
   ): { success: boolean; user?: UserProfile; error?: string } {
     this.init();
     const users = this.getUsers();
@@ -626,7 +627,7 @@ class SmartHomeDatabase {
       }
     }
 
-    const newId = `usr_${Date.now()}`;
+    const newId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const fullAccount: StoredUserAccount = {
       ...account,
       id: newId,
@@ -679,12 +680,18 @@ class SmartHomeDatabase {
     }
 
     const userProfile = this.toUserProfile(fullAccount);
-    this.setItem(STORAGE_KEYS.SESSION, userProfile);
+    if (options?.setSession !== false) {
+      this.setItem(STORAGE_KEYS.SESSION, userProfile);
+    }
 
     return {
       success: true,
       user: userProfile,
     };
+  }
+
+  setSession(user: UserProfile): void {
+    this.setItem(STORAGE_KEYS.SESSION, user);
   }
 
   getCurrentSession(): UserProfile | null {

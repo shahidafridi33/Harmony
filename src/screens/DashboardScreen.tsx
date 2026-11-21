@@ -78,81 +78,83 @@ export const DashboardScreen: React.FC = () => {
   const totalOverdueCount = overdueRemindersList.length + overdueMedsList.length;
   const activeLightsCount = lights.filter(l => l.isOn).length;
 
-  // Distinct, unmistakably visible scaling across Regular (A), Large (A+), and Giant (A++),
-  // with width-safe ceilings on mobile so long titles ("Medications", "Appliances") never clip.
+  // Balanced, non-clipping scaling across phone portrait (2x3), phone landscape (scrollable 3x2),
+  // iPad landscape (3x2), and laptop fullscreen (3x2) across Regular (A), Large (A+), and Giant (A++) text sizes.
   const cardBaseClass = `${
-    isGiant ? 'px-[10px] py-[9px] sm:p-5 md:p-6' : 'px-[12px] py-[11px] sm:p-5 md:p-6'
-  } h-full min-h-0 [@media(max-height:560px)]:p-[8px] rounded-2xl sm:rounded-3xl text-left border flex flex-col justify-between overflow-hidden transition-all hover:scale-[1.01] active:scale-95 shadow-xs group cursor-pointer`;
+    isGiant
+      ? 'px-[10px] py-[10px] sm:px-[16px] sm:py-[14px] lg:px-[22px] lg:py-[18px]'
+      : 'px-[12px] py-[11px] sm:px-[18px] sm:py-[16px] lg:px-[24px] lg:py-[20px]'
+  } w-full min-w-0 [@media(min-height:541px)]:h-full min-h-[124px] [@media(max-height:540px)]:min-h-[152px] [@media(max-height:540px)]:p-[14px] [@media(orientation:landscape)_and_(min-width:540px)_and_(min-height:541px)]:min-h-[152px] [@media(min-width:1024px)_and_(min-height:541px)]:min-h-[176px] rounded-2xl sm:rounded-3xl text-left border flex flex-col justify-between gap-[8px] sm:gap-[10px] overflow-hidden transition-all hover:scale-[1.01] active:scale-[0.98] shadow-xs group cursor-pointer`;
 
   const iconBoxBase = `${
     isGiant
-      ? 'w-[32px] h-[32px] sm:w-[44px] sm:h-[44px] md:w-[50px] md:h-[50px]'
+      ? 'w-[34px] h-[34px] sm:w-[40px] sm:h-[40px] lg:w-[48px] lg:h-[48px]'
       : isLarge
-      ? 'w-[36px] h-[36px] sm:w-[46px] sm:h-[46px] md:w-[52px] md:h-[52px]'
-      : 'w-[38px] h-[38px] sm:w-[48px] sm:h-[48px] md:w-[54px] md:h-[54px]'
-  } [@media(max-height:560px)]:w-[28px] [@media(max-height:560px)]:h-[28px] rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0`;
+      ? 'w-[36px] h-[36px] sm:w-[42px] sm:h-[42px] lg:w-[50px] lg:h-[50px]'
+      : 'w-[38px] h-[38px] sm:w-[44px] sm:h-[44px] lg:w-[52px] lg:h-[52px]'
+  } rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0`;
 
   const iconSvgBase = `${
     isGiant
-      ? 'w-[17px] h-[17px] sm:w-[22px] sm:h-[22px] md:w-[25px] md:h-[25px]'
+      ? 'w-[18px] h-[18px] sm:w-[20px] sm:h-[20px] lg:w-[24px] lg:h-[24px]'
       : isLarge
-      ? 'w-[19px] h-[19px] sm:w-[24px] sm:h-[24px] md:w-[26px] md:h-[26px]'
-      : 'w-[20px] h-[20px] sm:w-[24px] sm:h-[24px] md:w-[28px] md:h-[28px]'
-  } [@media(max-height:560px)]:w-[15px] [@media(max-height:560px)]:h-[15px]`;
+      ? 'w-[19px] h-[19px] sm:w-[21px] sm:h-[21px] lg:w-[25px] lg:h-[25px]'
+      : 'w-[20px] h-[20px] sm:w-[22px] sm:h-[22px] lg:w-[26px] lg:h-[26px]'
+  } shrink-0`;
 
   const badgeBase = `${
     isGiant
-      ? 'text-[min(13px,3.5vw)] sm:text-[15px] md:text-[16px] px-[7px] py-[2px] sm:px-3 sm:py-1'
+      ? 'text-[11.5px] sm:text-[12.5px] lg:text-[14.5px] px-[7px] py-[2px] sm:px-[10px] sm:py-[3px]'
       : isLarge
-      ? 'text-[min(11.5px,3.1vw)] sm:text-[13px] md:text-[14px] px-[7px] py-[2px] sm:px-3 sm:py-1'
-      : 'text-[10px] sm:text-[11px] md:text-[12px] px-[7px] py-[2px] sm:px-2.5 sm:py-0.5'
-  } font-black rounded-full whitespace-nowrap shrink-0`;
+      ? 'text-[11px] sm:text-[12px] lg:text-[13.5px] px-[7px] py-[2px] sm:px-[10px] sm:py-[3px]'
+      : 'text-[10px] sm:text-[11px] lg:text-[12.5px] px-[7px] py-[2px] sm:px-[9px] sm:py-[3px]'
+  } font-black rounded-full whitespace-nowrap shrink-0 max-w-[68%] truncate`;
 
   const titleBase = `${
     isGiant
-      ? 'text-[min(22px,5.8vw)] sm:text-[29px] md:text-[34px] [@media(max-height:560px)]:text-[min(19px,5vw)]'
+      ? 'text-[19px] sm:text-[21px] lg:text-[28px]'
       : isLarge
-      ? 'text-[min(18px,4.8vw)] sm:text-[23px] md:text-[26px] [@media(max-height:560px)]:text-[min(16px,4.3vw)]'
-      : 'text-[14px] sm:text-[17px] md:text-[19px] [@media(max-height:560px)]:text-[13px]'
-  } font-black tracking-tight leading-tight whitespace-nowrap`;
+      ? 'text-[17px] sm:text-[19px] lg:text-[24px]'
+      : 'text-[15px] sm:text-[17px] lg:text-[20px]'
+  } font-black tracking-tight leading-tight truncate`;
 
   const subtitleBase = `${
     isGiant
-      ? 'text-[min(15px,4vw)] sm:text-[18px] md:text-[20px] [@media(max-height:660px)]:line-clamp-1'
+      ? 'text-[13.5px] sm:text-[14.5px] lg:text-[17.5px]'
       : isLarge
-      ? 'text-[min(13px,3.5vw)] sm:text-[15px] md:text-[17px] [@media(max-height:660px)]:line-clamp-1'
-      : 'text-[11px] sm:text-[13px] md:text-[14px]'
-  } [@media(max-height:540px)]:line-clamp-1 font-semibold leading-snug mt-0.5 line-clamp-2`;
+      ? 'text-[12.5px] sm:text-[13.5px] lg:text-[16px]'
+      : 'text-[11.5px] sm:text-[12.5px] lg:text-[14px]'
+  } font-semibold leading-snug mt-1 line-clamp-2`;
 
   const footerBase = `${
     isGiant
-      ? 'text-[min(14px,3.7vw)] sm:text-[16px] md:text-[17px]'
+      ? 'text-[12.5px] sm:text-[13.5px] lg:text-[15.5px]'
       : isLarge
-      ? 'text-[min(12px,3.2vw)] sm:text-[14px] md:text-[15px]'
-      : 'text-[10px] sm:text-[12px] md:text-[13px]'
-  } flex items-center font-extrabold gap-0.5 shrink-0 [@media(max-height:540px)]:hidden`;
+      ? 'text-[11.5px] sm:text-[12.5px] lg:text-[14.5px]'
+      : 'text-[10.5px] sm:text-[11.5px] lg:text-[13px]'
+  } flex items-center font-extrabold gap-0.5 shrink-0`;
 
   const chevronBase = `${
     isGiant
-      ? 'w-[17px] h-[17px] sm:w-[20px] sm:h-[20px]'
+      ? 'w-[15px] h-[15px] sm:w-[17px] sm:h-[17px]'
       : isLarge
-      ? 'w-[15px] h-[15px] sm:w-[18px] sm:h-[18px]'
-      : 'w-[13px] h-[13px] sm:w-[16px] sm:h-[16px]'
+      ? 'w-[14px] h-[14px] sm:w-[16px] sm:h-[16px]'
+      : 'w-[13px] h-[13px] sm:w-[15px] sm:h-[15px]'
   } group-hover:translate-x-0.5 transition-transform shrink-0`;
 
   return (
-    <div className="flex-1 h-full min-h-0 w-full max-w-2xl lg:max-w-3xl mx-auto px-[10px] sm:px-5 py-[8px] sm:py-3 [@media(max-height:580px)]:py-1.5 flex flex-col gap-[8px] sm:gap-3.5 [@media(max-height:580px)]:gap-1.5 overflow-hidden">
+    <div className="flex-1 [@media(min-height:541px)]:h-full min-h-0 w-full max-w-2xl md:max-w-4xl lg:max-w-6xl mx-auto px-[10px] sm:px-5 lg:px-8 py-[8px] sm:py-3.5 lg:py-5 [@media(max-height:540px)]:py-3 flex flex-col gap-[8px] sm:gap-3.5 lg:gap-4 [@media(max-height:540px)]:gap-3 [@media(min-height:541px)]:overflow-hidden">
       {/* Short & Compact Welcome Note (first name only) + Weather indicator */}
       <div
-        className={`px-[12px] py-[8px] sm:px-4 sm:py-2.5 [@media(max-height:580px)]:py-1.5 rounded-2xl border flex items-center justify-between gap-2 transition-colors shrink-0 ${
+        className={`px-[12px] py-[8px] sm:px-5 sm:py-3 rounded-2xl border flex items-center justify-between gap-3 transition-colors shrink-0 ${
           isHighContrast
             ? 'bg-black border-2 border-white text-white'
             : 'bg-white border-slate-200 text-slate-900 shadow-xs'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <div
-            className={`w-[34px] h-[34px] sm:w-[40px] sm:h-[40px] [@media(max-height:580px)]:w-[28px] [@media(max-height:580px)]:h-[28px] rounded-xl flex items-center justify-center font-black text-[16px] sm:text-[18px] shrink-0 ${
+            className={`w-[34px] h-[34px] sm:w-[40px] sm:h-[40px] rounded-xl flex items-center justify-center font-black text-[16px] sm:text-[19px] shrink-0 ${
               isHighContrast ? 'bg-zinc-800 text-white border border-white' : 'bg-blue-100 text-blue-700'
             }`}
           >
@@ -162,10 +164,10 @@ export const DashboardScreen: React.FC = () => {
             <h2
               className={`${
                 isGiant
-                  ? 'text-[min(20px,5.2vw)] sm:text-[24px] md:text-[27px]'
+                  ? 'text-[18px] sm:text-[21px] lg:text-[26px]'
                   : isLarge
-                  ? 'text-[min(17px,4.5vw)] sm:text-[20px] md:text-[22px]'
-                  : 'text-[14px] sm:text-[16px] md:text-[18px]'
+                  ? 'text-[16px] sm:text-[18px] lg:text-[22px]'
+                  : 'text-[14px] sm:text-[16px] lg:text-[18px]'
               } font-black tracking-tight leading-tight truncate ${
                 isHighContrast ? 'text-white' : 'text-slate-900'
               }`}
@@ -178,11 +180,11 @@ export const DashboardScreen: React.FC = () => {
             <div
               className={`flex items-center gap-1.5 ${
                 isGiant
-                  ? 'text-[14px] sm:text-[16px]'
+                  ? 'text-[13px] sm:text-[14.5px]'
                   : isLarge
-                  ? 'text-[12px] sm:text-[14px]'
+                  ? 'text-[12px] sm:text-[13px]'
                   : 'text-[11px] sm:text-[12px]'
-              } font-bold leading-tight [@media(max-height:520px)]:hidden ${
+              } font-bold leading-tight ${
                 totalOverdueCount > 0
                   ? isHighContrast
                     ? 'text-red-300'
@@ -208,11 +210,11 @@ export const DashboardScreen: React.FC = () => {
 
         {/* Compact Weather Badge */}
         <div
-          className={`flex items-center gap-1.5 px-[8px] sm:px-[10px] py-[6px] [@media(max-height:580px)]:py-1 rounded-xl border shrink-0 ${
+          className={`flex items-center gap-1.5 px-[9px] sm:px-[12px] py-[6px] sm:py-[8px] rounded-xl border shrink-0 ${
             isGiant
-              ? 'text-[14px] sm:text-[16px]'
+              ? 'text-[13.5px] sm:text-[15px]'
               : isLarge
-              ? 'text-[12.5px] sm:text-[14px]'
+              ? 'text-[12.5px] sm:text-[13.5px]'
               : 'text-[11.5px] sm:text-[13px]'
           } font-bold transition-colors ${
             isHighContrast
@@ -226,23 +228,23 @@ export const DashboardScreen: React.FC = () => {
           title={`${weather.condition}: ${weather.description}`}
         >
           {weather.iconType === 'moon' && (
-            <Moon className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
+            <Moon className={`w-[15px] h-[15px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
           )}
           {weather.iconType === 'cloud-moon' && (
-            <CloudMoon className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
+            <CloudMoon className={`w-[15px] h-[15px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-indigo-600'}`} />
           )}
           {weather.iconType === 'sunrise' && (
-            <Sunrise className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
+            <Sunrise className={`w-[15px] h-[15px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
           )}
           {weather.iconType === 'sunset' && (
-            <Sunset className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-purple-600'}`} />
+            <Sunset className={`w-[15px] h-[15px] sm:w-[18px] sm:h-[18px] shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-purple-600'}`} />
           )}
           {weather.iconType === 'sun' && (
-            <Sun className={`w-[15px] h-[15px] sm:w-[17px] sm:h-[17px] animate-spin-slow shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
+            <Sun className={`w-[15px] h-[15px] sm:w-[18px] sm:h-[18px] animate-spin-slow shrink-0 ${isHighContrast ? 'text-yellow-300' : 'text-amber-500'}`} />
           )}
           <span className="font-black tabular-nums">{weather.temperature}°F</span>
           <span
-            className={`hidden md:inline text-[13px] font-semibold truncate max-w-[90px] ${
+            className={`hidden md:inline text-[13px] font-semibold whitespace-nowrap ${
               isHighContrast ? 'text-yellow-200' : 'text-slate-600'
             }`}
           >
@@ -251,8 +253,8 @@ export const DashboardScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* 6 Dashboard Widgets Grid - Stretches to fit exact available viewport height across all phone/tablet/iPad aspect ratios */}
-      <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-3 [@media(max-height:560px)_and_(min-width:520px)]:grid-cols-3 [@media(max-height:560px)_and_(min-width:520px)]:grid-rows-2 gap-[8px] sm:gap-3.5 [@media(max-height:580px)]:gap-1.5">
+      {/* 6 Dashboard Widgets Grid: 2x3 on phone/iPad portrait, scrollable 3x2 on phone landscape, fit 3x2 on iPad landscape & laptop */}
+      <div className="[@media(min-height:541px)]:flex-1 [@media(min-height:541px)]:min-h-0 [@media(min-height:541px)]:overflow-y-auto grid grid-cols-2 [@media(min-height:541px)]:grid-rows-3 [@media(orientation:landscape)_and_(min-width:540px)]:grid-cols-3 [@media(orientation:landscape)_and_(min-width:540px)_and_(min-height:541px)]:grid-rows-2 lg:grid-cols-3 [@media(min-width:1024px)_and_(min-height:541px)]:grid-rows-2 [@media(max-height:540px)]:auto-rows-fr gap-[8px] sm:gap-3.5 lg:gap-5 [@media(max-height:540px)]:gap-3 pb-1 [@media(max-height:540px)]:pb-4">
         {/* 1. Reminders */}
         <button
           onClick={() => handleCardClick('reminders')}

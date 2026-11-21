@@ -32,10 +32,10 @@ export const TopHeader: React.FC = () => {
           : 'bg-white/95 backdrop-blur-md border-slate-200 text-slate-900 shadow-sm'
       }`}
     >
-      <div className="max-w-4xl mx-auto px-2.5 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-3">
+      <div className="max-w-6xl mx-auto px-2.5 sm:px-5 lg:px-8 py-[7px] sm:py-[9px] flex items-center justify-between gap-2 sm:gap-3">
         {/* Brand Zone */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
-          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center font-black text-xs sm:text-sm shadow-sm shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+          <div className="w-[30px] h-[30px] sm:w-[34px] sm:h-[34px] rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center font-black text-[14px] sm:text-[16px] shadow-sm shrink-0">
             🏠
           </div>
           <div className="min-w-0">

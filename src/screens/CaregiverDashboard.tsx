@@ -88,7 +88,7 @@ export const CaregiverDashboard: React.FC = () => {
   };
 
   return (
-    <div className="pb-10 pt-3 px-3 sm:px-5 max-w-2xl mx-auto space-y-3.5">
+    <div className="pb-10 pt-3 px-3 sm:px-6 lg:px-8 max-w-2xl md:max-w-4xl lg:max-w-5xl mx-auto space-y-4">
       {/* Compact Linked Senior Header */}
       <div
         className={`p-4 sm:p-5 rounded-3xl shadow-md transition-colors ${
